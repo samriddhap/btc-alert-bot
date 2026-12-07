@@ -1,0 +1,23 @@
+name: BTC 38% alerts
+on:
+  schedule:
+    - cron: "2,32 * * * *"   # 2 minutes after every 30m candle closes (UTC)
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send a test message"
+        type: boolean
+        default: true
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python bot.py
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TEST_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.test }}
