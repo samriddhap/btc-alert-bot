@@ -28,6 +28,8 @@ HU_PCT = float(os.getenv("HU_PCT", 0.3)) / 100     # heads-up distance from the 
 EXPIRY = 3                                          # candles for entry to trigger
 CROSS_PCT = float(os.getenv("CROSS_PCT", 0.05)) / 100  # entry counts only when a candle CLOSES this far past it
 SWEEP_LOOK = 6
+FRESH_REQ = os.getenv("FRESH_REQ", "1") == "1"   # hammer must make a fresh high (short) / low (long) of the pullback
+NOISE_MAX = int(os.getenv("NOISE_MAX", 3))         # max earlier pullback candles allowed to trade in the 38% zone
 BREAK = float(os.getenv("BREAK", 0.1))  # leg dropped once a candle closes past the 48% level
 MAX_SETUPS_PER_LEG = 2
 RR = (4, 5)
@@ -134,6 +136,7 @@ class Engine:
         self.mode, self.ext = None, None
         self.setups = []       # pending/active setups
         self.legcount = {}     # leg id -> setups made
+        self.skipped = []      # (t, side, fresh, noise) setups dropped by the fresh/chop rule
         self.hu = {}           # leg id -> zone level of last heads-up
         self.events = []
 
@@ -341,6 +344,16 @@ class Engine:
                 entry, sl = l, h
                 tp = [entry - r * (sl - entry) for r in RR]
             if not (shape and at_zone): continue
+            pb = self.R[L["b"] + 1:i]
+            if L["side"] == "LONG":
+                fresh = all(l < r[3] for r in pb)
+            else:
+                fresh = all(h > r[2] for r in pb)
+            pad = L["zhi"] * 0.001
+            noise = sum(1 for r in pb if r[3] <= L["zhi"] + pad and r[2] >= L["zlo"] - pad)
+            if FRESH_REQ and (not fresh or noise > NOISE_MAX):
+                self.skipped.append((t, L["side"], fresh, noise))
+                continue
             imp_bars, pb_bars = L["b"] - L["a"], i - L["b"]
             imp_move, pb_move = abs(L["B"] - L["A"]), abs(L["B"] - (l if L["side"] == "LONG" else h))
             slow = pb_bars > 0 and (pb_move / pb_bars) <= (imp_move / max(imp_bars, 1))
@@ -353,7 +366,7 @@ class Engine:
             s = dict(id=sid, leg=L["id"], side=L["side"], entry=entry, sl=sl, tp=tp, age=0,
                      state="pending", done=False, tp4=False, label=label, t=t,
                      A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], code=code,
-                     dot=dot, tag=tag, ctx=ctx, sweep=sweep, slow=slow, name=L["name"])
+                     dot=dot, tag=tag, ctx=ctx, sweep=sweep, slow=slow, name=L["name"], fresh=fresh, noise=noise)
             self.setups.append(s)
             self._emit(t, f"SET:{sid}", "SETUP", setup_text(s), ctx)
         self.setups = [s for s in self.setups if not s["done"] or s["t"] > t - 50 * self.bar_ms]
@@ -386,7 +399,9 @@ def setup_text(s, top=None):
             f"📐 Swing ({s['name']}): {f(s['A'])} → {f(s['B'])}\n"
             f"📏 38% zone: {f(s['zlo'])} - {f(s['zhi'])}\n"
             f"💧 Sweep of recent {sw}: {'yes' if s['sweep'] else 'no'}\n"
-            f"🐢 Slow pullback: {'yes' if s['slow'] else 'no'}\n\n"
+            f"🐢 Slow pullback: {'yes' if s['slow'] else 'no'}\n"
+            f"✨ Fresh {sw} on the pullback: {'yes' if s.get('fresh', True) else 'no'}\n"
+            f"〰️ Chop at the zone before it: {s.get('noise', 0)} candle(s)\n\n"
             f"❓ <b>Is this a valid setup?</b> Tell Claude <code>valid {s['code']}</code> or "
             f"<code>not valid {s['code']}</code> and why (e.g. retracement not visible).\n"
             f"If you trade it: <code>took {s['code']}</code> / <code>skipped {s['code']}</code>\n\n"
@@ -548,6 +563,8 @@ def recap(rows30, source, hours=24):
         e = run_engine(tf, rows30, forming=False)
         for s in e.setups:
             if s["t"] >= cutoff: items.append(s)
+        for t, sd, fr, n in e.skipped:
+            if t >= cutoff: print(f"skipped {tf} {sd} {day_time(t)}: fresh={fr} chop={n}")
     items.sort(key=lambda s: s["t"])
     send(f"📋 <b>Setups of the last {hours} hours</b>\n\n"
          f"Data: {source}\n"
