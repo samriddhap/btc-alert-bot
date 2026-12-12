@@ -31,6 +31,8 @@ jobs:
           path: state.json
           key: bot-state-${{ github.run_id }}
           restore-keys: bot-state-
+      - name: Install chart library
+        run: pip install --quiet --disable-pip-version-check matplotlib
       - run: python bot.py
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
