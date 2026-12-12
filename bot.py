@@ -26,6 +26,7 @@ MIN_LEG = float(os.getenv("MIN_LEG", 3.0)) / 100   # smallest A->B leg watched
 MAJOR_BARS = int(os.getenv("MAJOR_BARS", 47))      # lookback for the "major" swing
 HU_PCT = float(os.getenv("HU_PCT", 0.3)) / 100     # heads-up distance from the zone
 EXPIRY = 3                                          # candles for entry to trigger
+CROSS_PCT = float(os.getenv("CROSS_PCT", 0.05)) / 100  # entry counts only when a candle CLOSES this far past it
 SWEEP_LOOK = 6
 BREAK = float(os.getenv("BREAK", 0.1))  # leg dropped once a candle closes past the 48% level
 MAX_SETUPS_PER_LEG = 2
@@ -253,30 +254,41 @@ class Engine:
         for s in self.setups:
             if s["done"]: continue
             if s["state"] == "pending":
+                buf = s["entry"] * CROSS_PCT
                 if s["side"] == "LONG":
-                    hit_e, hit_sl = h >= s["entry"], l <= s["sl"]
+                    touch, hit_sl, clean = h >= s["entry"], l <= s["sl"], c >= s["entry"] + buf
                 else:
-                    hit_e, hit_sl = l <= s["entry"], h >= s["sl"]
-                if hit_sl and not hit_e:
-                    s["state"] = "void"; s["done"] = closed
+                    touch, hit_sl, clean = l <= s["entry"], h >= s["sl"], c <= s["entry"] - buf
+                clean = closed and clean
+                if hit_sl and not clean:
+                    s["state"] = "void"; s["done"] = True
                     self._emit(t, f"VOID:{s['id']}", "VOID",
                                f"{self._sh(s, '⚪ <b>VOID, NO TRADE</b>')}\n\n{when(t)}\n\n"
-                               f"Stop loss {f(s['sl'])} was hit before the entry {f(s['entry'])}.", s["ctx"])
-                    s["done"] = True; continue
-                if hit_e:
+                               f"Stop loss {f(s['sl'])} was hit before any candle closed cleanly past the entry {f(s['entry'])}.", s["ctx"])
+                    continue
+                if clean:
                     s["state"] = "active"
+                    word = "above" if s["side"] == "LONG" else "below"
                     self._emit(t, f"TRIG:{s['id']}", "TRIGGER",
-                               f"{self._sh(s, '✅ <b>TRIGGERED</b>')}\n\n{when(t)}\n\n"
-                               f"<b>▶️ Entry hit: {f(s['entry'])}</b>\n\n"
+                               f"{self._sh(s, '✅ <b>ENTRY CONFIRMED</b>')}\n\n{when(t + self.bar_ms, 'Candle closed')}\n\n"
+                               f"The candle closed at <b>{f(c)}</b>, cleanly {word} the entry {f(s['entry'])}.\n"
+                               f"<b>▶️ Your call: enter manually if you like it.</b>\n\n"
                                f"🛑 Stop loss: {f(s['sl'])}\n🎯 Target 1:4: {f(s['tp'][0])}\n🏆 Target 1:5: {f(s['tp'][1])}",
                                s["ctx"])
                 elif closed:
+                    if touch:
+                        word = "above" if s["side"] == "LONG" else "below"
+                        ext = h if s["side"] == "LONG" else l
+                        self._emit(t, f"FAKE:{s['id']}:{t}", "FAKE",
+                                   f"{self._sh(s, '⚠️ <b>FALSE CROSS, NOT AN ENTRY</b>')}\n\n{when(t + self.bar_ms, 'Candle closed')}\n\n"
+                                   f"Price went {word} the entry {f(s['entry'])} (to {f(ext)}) but the candle "
+                                   f"closed back at {f(c)}.\nStill waiting for a clean close {word} {f(s['entry'])}.", s["ctx"])
                     s["age"] += 1
                     if s["age"] >= EXPIRY:
                         s["state"] = "cancelled"; s["done"] = True
                         self._emit(t, f"CXL:{s['id']}", "CANCEL",
                                    f"{self._sh(s, '❌ <b>CANCELLED, NO TRADE</b>')}\n\n{when(t)}\n\n"
-                                   f"Entry {f(s['entry'])} was not hit within 3 candles.", s["ctx"])
+                                   f"No candle closed cleanly past the entry {f(s['entry'])} within 3 candles.", s["ctx"])
                     continue
                 else:
                     continue
@@ -370,7 +382,7 @@ def setup_text(s, top=None):
             f"🛑 Stop loss: {f(s['sl'])}\n"
             f"🎯 Target 1:4: {f(s['tp'][0])}\n"
             f"🏆 Target 1:5: {f(s['tp'][1])}\n"
-            f"⏳ Valid for the next 3 candles\n\n"
+            f"⏳ Entry counts only on a candle close past it, within 3 candles\n\n"
             f"📐 Swing ({s['name']}): {f(s['A'])} → {f(s['B'])}\n"
             f"📏 38% zone: {f(s['zlo'])} - {f(s['zhi'])}\n"
             f"💧 Sweep of recent {sw}: {'yes' if s['sweep'] else 'no'}\n"
