@@ -1,23 +1,50 @@
 name: BTC 38% alerts
+# The scan job stays running for ~5h45m, checking the market every minute, then starts
+# the next run itself. The schedule below only restarts it if that chain ever breaks
+# (GitHub often delays or skips schedules, which is why the old 30-minute schedule missed most candles).
 on:
   schedule:
-    - cron: "2,32 * * * *"   # 2 minutes after every 30m candle closes (UTC)
+    - cron: "17 */3 * * *"
   workflow_dispatch:
     inputs:
       test:
-        description: "Send a test message"
+        description: "Only send a test message (shows what the bot is watching)"
         type: boolean
         default: true
+concurrency:
+  group: ${{ inputs.test && 'test' || 'scanner' }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write
 jobs:
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: bot-state-${{ github.run_id }}
+          restore-keys: bot-state-
       - run: python bot.py
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TEST_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.test }}
+          TEST_RUN: ${{ inputs.test && 'true' || 'false' }}
+          RUN_MINUTES: "340"
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('state.json') != ''
+        with:
+          path: state.json
+          key: bot-state-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Start the next watch run
+        if: always() && !cancelled() && !inputs.test
+        run: gh workflow run alerts.yml --ref ${{ github.ref_name }} -f test=false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
