@@ -46,6 +46,11 @@ def src_binance_perp():
     return [(int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4])) for k in d]
 
 
+def src_binance_perp_www():
+    d = get_json("https://www.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=30m&limit=1000")
+    return [(int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4])) for k in d]
+
+
 def src_binance():
     d = get_json("https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=30m&limit=1000")
     return [(int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4])) for k in d]
@@ -57,7 +62,8 @@ def src_okx():
 
 
 # Binance BTCUSDT perpetual first (same as Sam's BTCUSDT.P chart), Binance spot as backup.
-SOURCES = [("Binance BTCUSDT perpetual", src_binance_perp), ("Binance BTCUSDT spot", src_binance),
+SOURCES = [("Binance BTCUSDT perpetual", src_binance_perp), ("Binance BTCUSDT perpetual (www)", src_binance_perp_www),
+           ("Binance BTCUSDT spot", src_binance),
            ("OKX BTC-USDT perp", src_okx)]
 _SKIP = set()   # a source refused by this runner (e.g. HTTP 451) is not retried in this run
 
@@ -69,6 +75,7 @@ def fetch():
         try:
             rows = fn()
             if len(rows) > 200:
+                if errs: print("data: skipped", "; ".join(errs))
                 return name, rows
             errs.append(f"{name}: only {len(rows)} candles")
         except Exception as e:
