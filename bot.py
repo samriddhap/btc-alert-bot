@@ -375,7 +375,9 @@ def setup_text(s, top=None):
             f"📏 38% zone: {f(s['zlo'])} - {f(s['zhi'])}\n"
             f"💧 Sweep of recent {sw}: {'yes' if s['sweep'] else 'no'}\n"
             f"🐢 Slow pullback: {'yes' if s['slow'] else 'no'}\n\n"
-            f"Reply <code>took {s['code']}</code> or <code>skipped {s['code']}</code>\n"
+            f"❓ <b>Is this a valid setup?</b> Tell Claude <code>valid {s['code']}</code> or "
+            f"<code>not valid {s['code']}</code> and why (e.g. retracement not visible).\n"
+            f"If you trade it: <code>took {s['code']}</code> / <code>skipped {s['code']}</code>\n\n"
             f"<i>Alert only. No trade is placed.</i>")
 
 
