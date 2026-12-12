@@ -14,9 +14,11 @@ Watches BTCUSDT on 30m and 1H, the way Sam trades it:
 Run modes:
   python bot.py                 live loop (GitHub Actions), RUN_MINUTES long
   python bot.py backtest X.csv  replay a 30m CSV (ms,open,high,low,close) and print alerts
+Every alert goes out as a picture of the Binance candles with the swing, the Fib levels and
+the 38% zone drawn on it (matplotlib), with the alert text as its caption.
 Secrets: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
 """
-import json, os, sys, time, urllib.parse, urllib.request
+import html, io, json, os, re, sys, time, uuid, urllib.parse, urllib.request
 
 FIB = 0.382
 ZZ_PCT = float(os.getenv("ZZ_PCT", 1.2)) / 100     # swing turn size (zigzag)
@@ -106,6 +108,20 @@ def f(x):
     return f"{x:,.0f}"
 
 
+def day_time(ms):
+    g = time.gmtime(ms / 1000 + 19800)
+    return time.strftime("%d %b %Y (%a)", g), time.strftime("%I:%M %p", g) + " IST"
+
+
+def when(ms, what="Candle"):
+    d, t = day_time(ms)
+    return f"📅 Date: <b>{d}</b>\n🕐 {what}: <b>{t}</b>"
+
+
+def plain(text):
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
+
+
 class Engine:
     """Replays candles one by one; emits (bar_ts, key, kind, text) events."""
 
@@ -188,8 +204,17 @@ class Engine:
         return dict(side=side, a=a, b=b, A=A, B=B, lvl=lw, zlo=min(lw, lb), zhi=max(lw, lb),
                     deep=deep, name=name, id=f"{self.tf}:{side}:{R[a][0]}")
 
-    def _emit(self, ts, key, kind, text):
-        self.events.append((ts, key, kind, text))
+    def _emit(self, ts, key, kind, text, ctx=None):
+        self.events.append((ts, key, kind, text, ctx))
+
+    def _lctx(self, L):
+        return dict(tf=self.tf, side=L["side"], a_t=self.R[L["a"]][0], b_t=self.R[L["b"]][0],
+                    A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], name=L["name"])
+
+    def _sh(self, s, word):
+        """Header of a message about an existing setup."""
+        return (f"{word}\n{s['dot']} <b>{s['side']} · BTC {s['tag']}</b> {s['dot']}\n"
+                f"🆔 <code>{s['code']}</code>")
 
     def step(self, bar, closed=True):
         """Feed one candle. closed=False: forming candle, touch events only."""
@@ -213,11 +238,16 @@ class Engine:
             if near and (last is None or abs(L["lvl"] - last) / last > 0.005):
                 self.hu[L["id"]] = L["lvl"]
                 key = f"HU:{L['id']}:{round(L['lvl'])}"
+                dot = "🟢" if L["side"] == "LONG" else "🔴"
                 self._emit(t, key, "HEADSUP",
-                           f"👀 BTC {tag} heads-up: price is near your 38% zone ({L['side'].lower()} side)\n"
-                           f"Zone {f(L['zlo'])} - {f(L['zhi'])}\n"
-                           f"Swing {f(L['A'])} → {f(L['B'])} ({ist(self.R[L['a']][0])} → {ist(self.R[L['b']][0])})\n"
-                           f"Watch for a hammer {'closing above' if L['side']=='LONG' else 'closing below'} the zone.")
+                           f"👀 <b>HEADS-UP · BTC {tag}</b>\n{dot} <b>{L['side']} side</b> {dot}\n\n"
+                           f"{when(t)}\n\n"
+                           f"Price is near your 38% zone.\n\n"
+                           f"📏 38% zone: <b>{f(L['zlo'])} - {f(L['zhi'])}</b>\n"
+                           f"📐 Swing: {f(L['A'])} → {f(L['B'])}\n"
+                           f"      ({ist(self.R[L['a']][0])} → {ist(self.R[L['b']][0])})\n\n"
+                           f"🔎 Watch for a hammer {'closing above' if L['side']=='LONG' else 'closing below'} the zone.",
+                           self._lctx(L))
 
         # 2) pending setups: trigger / void / cancel, then results
         for s in self.setups:
@@ -230,18 +260,23 @@ class Engine:
                 if hit_sl and not hit_e:
                     s["state"] = "void"; s["done"] = closed
                     self._emit(t, f"VOID:{s['id']}", "VOID",
-                               f"⚪ {s['label']} void: SL {f(s['sl'])} was hit before entry. No trade.")
+                               f"{self._sh(s, '⚪ <b>VOID, NO TRADE</b>')}\n\n{when(t)}\n\n"
+                               f"Stop loss {f(s['sl'])} was hit before the entry {f(s['entry'])}.", s["ctx"])
                     s["done"] = True; continue
                 if hit_e:
                     s["state"] = "active"
                     self._emit(t, f"TRIG:{s['id']}", "TRIGGER",
-                               f"✅ {s['label']} TRIGGERED at {f(s['entry'])}\nSL {f(s['sl'])} · 1:4 {f(s['tp'][0])} · 1:5 {f(s['tp'][1])}")
+                               f"{self._sh(s, '✅ <b>TRIGGERED</b>')}\n\n{when(t)}\n\n"
+                               f"<b>▶️ Entry hit: {f(s['entry'])}</b>\n\n"
+                               f"🛑 Stop loss: {f(s['sl'])}\n🎯 Target 1:4: {f(s['tp'][0])}\n🏆 Target 1:5: {f(s['tp'][1])}",
+                               s["ctx"])
                 elif closed:
                     s["age"] += 1
                     if s["age"] >= EXPIRY:
                         s["state"] = "cancelled"; s["done"] = True
                         self._emit(t, f"CXL:{s['id']}", "CANCEL",
-                                   f"❌ {s['label']} cancelled: entry {f(s['entry'])} not hit within 3 candles.")
+                                   f"{self._sh(s, '❌ <b>CANCELLED, NO TRADE</b>')}\n\n{when(t)}\n\n"
+                                   f"Entry {f(s['entry'])} was not hit within 3 candles.", s["ctx"])
                     continue
                 else:
                     continue
@@ -252,14 +287,21 @@ class Engine:
                     sl_hit, tp_hit = h >= s["sl"], [l <= x for x in s["tp"]]
                 if sl_hit and not s["tp4"]:
                     s["state"] = "sl"; s["done"] = True
-                    self._emit(t, f"SL:{s['id']}", "SL", f"🛑 {s['label']} stopped out at {f(s['sl'])} (-1R).")
+                    self._emit(t, f"SL:{s['id']}", "SL",
+                               f"{self._sh(s, '🛑 <b>STOP LOSS HIT</b>')}\n\n{when(t)}\n\n"
+                               f"Stopped out at <b>{f(s['sl'])}</b> (-1R).", s["ctx"])
                     continue
                 if tp_hit[0] and not s["tp4"]:
                     s["tp4"] = True
-                    self._emit(t, f"TP4:{s['id']}", "TP4", f"🎯 {s['label']} hit 1:4 target {f(s['tp'][0])} (+4R).")
+                    self._emit(t, f"TP4:{s['id']}", "TP4",
+                               f"{self._sh(s, '🎯 <b>TARGET 1:4 HIT</b>')}\n\n{when(t)}\n\n"
+                               f"1:4 target <b>{f(s['tp'][0])}</b> reached (+4R).\n"
+                               f"Still running for 1:5 at {f(s['tp'][1])}.", s["ctx"])
                 if tp_hit[1]:
                     s["state"] = "tp5"; s["done"] = True
-                    self._emit(t, f"TP5:{s['id']}", "TP5", f"🏆 {s['label']} hit 1:5 target {f(s['tp'][1])} (+5R).")
+                    self._emit(t, f"TP5:{s['id']}", "TP5",
+                               f"{self._sh(s, '🏆 <b>TARGET 1:5 HIT</b>')}\n\n{when(t)}\n\n"
+                               f"1:5 target <b>{f(s['tp'][1])}</b> reached (+5R).", s["ctx"])
                 elif s["tp4"] and sl_hit:
                     s["state"] = "tp4"; s["done"] = True   # back to SL after 1:4: count as 1:4 booked
         if not closed:
@@ -293,22 +335,15 @@ class Engine:
             self.legcount[L["id"]] = self.legcount.get(L["id"], 0) + 1
             sid = f"{L['id']}:{t}"
             code = ("L" if L["side"] == "LONG" else "S") + time.strftime("%d%H%M", time.gmtime(t / 1000 + 19800)) + ("" if self.tf == "30m" else "h")
-            label = f"{'🟢' if L['side']=='LONG' else '🔴'} {tag} {L['side']} #{code}"
+            dot = "🟢" if L["side"] == "LONG" else "🔴"
+            label = f"{dot} {tag} {L['side']} #{code}"
+            ctx = dict(self._lctx(L), entry=entry, sl=sl, tp=tp, t=t)
             s = dict(id=sid, leg=L["id"], side=L["side"], entry=entry, sl=sl, tp=tp, age=0,
                      state="pending", done=False, tp4=False, label=label, t=t,
-                     A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], code=code)
+                     A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], code=code,
+                     dot=dot, tag=tag, ctx=ctx, sweep=sweep, slow=slow, name=L["name"])
             self.setups.append(s)
-            word = "Buy above" if L["side"] == "LONG" else "Sell below"
-            self._emit(t, f"SET:{sid}", "SETUP",
-                       f"{label} setup at your 38% zone\n"
-                       f"Hammer candle {ist(t)} IST\n\n"
-                       f"{word}: {f(entry)}\nSL: {f(sl)}\n"
-                       f"Target 1:4: {f(tp[0])}\nTarget 1:5: {f(tp[1])}\n"
-                       f"Valid for the next 3 candles.\n\n"
-                       f"Swing {f(L['A'])} → {f(L['B'])} ({L['name']}), zone {f(L['zlo'])} - {f(L['zhi'])}\n"
-                       f"Sweep of recent {'low' if L['side']=='LONG' else 'high'}: {'yes' if sweep else 'no'} · "
-                       f"Slow pullback: {'yes' if slow else 'no'}\n"
-                       f"Alert only. Reply 'took {code}' or 'skipped {code}' so I can learn.")
+            self._emit(t, f"SET:{sid}", "SETUP", setup_text(s), ctx)
         self.setups = [s for s in self.setups if not s["done"] or s["t"] > t - 50 * self.bar_ms]
 
 
@@ -324,11 +359,155 @@ def run_engine(tf, rows30, forming=True):
     return e
 
 
+def setup_text(s, top=None):
+    word = "Buy above" if s["side"] == "LONG" else "Sell below"
+    sw = "low" if s["side"] == "LONG" else "high"
+    return ((top + "\n\n" if top else "") +
+            f"{s['dot']}{s['dot']} <b>{s['side']} SETUP · BTC {s['tag']}</b> {s['dot']}{s['dot']}\n"
+            f"🆔 <code>{s['code']}</code>\n\n"
+            f"{when(s['t'], 'Hammer candle')}\n\n"
+            f"<b>▶️ {word}: {f(s['entry'])}</b>\n\n"
+            f"🛑 Stop loss: {f(s['sl'])}\n"
+            f"🎯 Target 1:4: {f(s['tp'][0])}\n"
+            f"🏆 Target 1:5: {f(s['tp'][1])}\n"
+            f"⏳ Valid for the next 3 candles\n\n"
+            f"📐 Swing ({s['name']}): {f(s['A'])} → {f(s['B'])}\n"
+            f"📏 38% zone: {f(s['zlo'])} - {f(s['zhi'])}\n"
+            f"💧 Sweep of recent {sw}: {'yes' if s['sweep'] else 'no'}\n"
+            f"🐢 Slow pullback: {'yes' if s['slow'] else 'no'}\n\n"
+            f"Reply <code>took {s['code']}</code> or <code>skipped {s['code']}</code>\n"
+            f"<i>Alert only. No trade is placed.</i>")
+
+
+# ---------------------------------------------------------------- chart
+FIB_LEVELS = (0, 0.236, 0.382, 0.5, 0.618, 0.786, 1)
+
+
+def chart_png(ctx, rows30, at_ms=None, after=4, source="Binance BTCUSDT perpetual"):
+    """Candles with the swing, Fib levels, 38% zone and (for a setup) entry/SL/targets. PNG bytes or None."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.patches import Rectangle
+        from matplotlib.ticker import FuncFormatter
+    except Exception as ex:
+        print("chart: matplotlib missing:", ex); return None
+    try:
+        tf = ctx["tf"]
+        rows = rows30 if tf == "30m" else to_1h(rows30)
+        bar_ms = 1800000 if tf == "30m" else 3600000
+        now = time.time() * 1000
+        rows = [r for r in rows if r[0] + bar_ms <= now] or rows
+        idx = {r[0]: k for k, r in enumerate(rows)}
+        a, b = idx.get(ctx["a_t"]), idx.get(ctx["b_t"])
+        if a is None or b is None: return None
+        ev = len(rows) - 1 if at_ms is None else max([k for k, r in enumerate(rows) if r[0] <= at_ms] or [len(rows) - 1])
+        end = min(len(rows) - 1, ev + after)
+        start = max(0, a - 12)
+        if end - start > 230: start = max(0, a - 3)
+        R = rows[start:end + 1]
+        X = lambda k: k - start
+        up, dn, bg, grid, txt = "#0ecb81", "#f6465d", "#161a1e", "#2b3139", "#b7bdc6"
+        fig, ax = plt.subplots(figsize=(11, 6.4), dpi=110)
+        fig.patch.set_facecolor(bg); ax.set_facecolor(bg)
+        w = 0.62
+        for k, (t, o, h, l, c) in enumerate(R):
+            col = up if c >= o else dn
+            ax.vlines(k, l, h, color=col, lw=0.9, zorder=3)
+            ax.add_patch(Rectangle((k - w / 2, min(o, c)), w, max(abs(c - o), (h - l) * 0.02 + 0.5),
+                                   color=col, zorder=4))
+        A, B, side = ctx["A"], ctx["B"], ctx["side"]
+        xr = len(R) + 9
+        xa, xb = X(a), X(b)
+        # Fib levels from the swing start to the right edge
+        for r in FIB_LEVELS:
+            p = B - r * (B - A)
+            key = r == 0.382
+            ax.hlines(p, xa, xr - 7, color="#f0b90b" if key else "#5e6673", lw=1.6 if key else 0.8,
+                      ls="-" if key or r in (0, 1) else "--", zorder=2)
+            ax.text(xr - 6.6, p, f"{r:g}  {f(p)}", color="#f0b90b" if key else txt, va="center",
+                    fontsize=9, fontweight="bold" if key else "normal")
+        ax.add_patch(Rectangle((xa, ctx["zlo"]), xr - 7 - xa, max(ctx["zhi"] - ctx["zlo"], 1),
+                               color="#f0b90b", alpha=0.22, zorder=1))
+        # swing line and points
+        ax.plot([xa, xb], [A, B], color="#ffffff", lw=1.2, ls=":", zorder=5)
+        lo_hi = ("Swing low", "Swing high") if side == "LONG" else ("Swing high", "Swing low")
+        for x, p, name, below in ((xa, A, lo_hi[0], side == "LONG"), (xb, B, lo_hi[1], side != "LONG")):
+            ax.scatter([x], [p], s=40, color="#ffffff", zorder=6)
+            ax.annotate(f"{name}\n{f(p)}", (x, p), xytext=(0, -26 if below else 16), textcoords="offset points",
+                        ha="center", color="#ffffff", fontsize=9, fontweight="bold")
+        ys = [r[3] for r in R] + [r[2] for r in R]
+        if "entry" in ctx:
+            xh = X(idx.get(ctx["t"], a))
+            levels = [("Entry", ctx["entry"], "#1e90ff"), ("SL", ctx["sl"], dn),
+                      ("1:4", ctx["tp"][0], up), ("1:5", ctx["tp"][1], up)]
+            for name, p, col in levels:
+                ax.hlines(p, xh, xr - 7, color=col, lw=1.3, zorder=5)
+                ax.text(xh - 0.8, p, f"{name} {f(p)}", color=col, fontsize=8.5, va="center", ha="right",
+                        fontweight="bold", zorder=7,
+                        bbox=dict(facecolor=bg, edgecolor=col, boxstyle="round,pad=0.25", lw=0.8))
+                ys.append(p)
+            hl = rows[idx.get(ctx["t"], a)]
+            yarrow = hl[3] if side == "LONG" else hl[2]
+            ax.annotate("Hammer", (xh, yarrow), xytext=(0, -38 if side == "LONG" else 34), textcoords="offset points",
+                        ha="center", color="#ffffff", fontsize=9,
+                        arrowprops=dict(arrowstyle="->", color="#ffffff"))
+        if at_ms is not None and (ctx.get("t") is None or X(ev) != X(idx.get(ctx.get("t"), -1))):
+            ax.axvline(X(ev), color="#848e9c", lw=0.8, ls="--", zorder=1)
+        ys += [B - r * (B - A) for r in FIB_LEVELS]
+        lo, hi = min(ys), max(ys); pad = (hi - lo) * 0.07
+        ax.set_ylim(lo - pad, hi + pad); ax.set_xlim(-1, xr)
+        ax.yaxis.tick_right(); ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))
+        step = max(1, len(R) // 8)
+        ticks = list(range(0, len(R), step))
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([time.strftime("%d %b\n%I:%M %p", time.gmtime(R[k][0] / 1000 + 19800)) for k in ticks])
+        ax.tick_params(colors=txt, labelsize=8)
+        for sp in ax.spines.values(): sp.set_color(grid)
+        ax.grid(color=grid, lw=0.5)
+        dot = "LONG" if side == "LONG" else "SHORT"
+        ax.set_title(f"BTCUSDT {'30m' if tf == '30m' else '1H'}  ·  {dot}  ·  swing {f(A)} → {f(B)}  ·  38% zone {f(ctx['zlo'])} - {f(ctx['zhi'])}",
+                     color="#eaecef", fontsize=11, loc="left")
+        fig.text(0.01, 0.01, f"{source} candles · times in IST · drawn by your 38% bot", color="#5e6673", fontsize=8)
+        fig.tight_layout(rect=(0, 0.02, 1, 1))
+        buf = io.BytesIO(); fig.savefig(buf, format="png", facecolor=bg); plt.close(fig)
+        return buf.getvalue()
+    except Exception as ex:
+        print("chart error:", ex); return None
+
+
 # ---------------------------------------------------------------- telegram + state
-def send(text):
-    token = os.environ["TELEGRAM_BOT_TOKEN"]; chat = os.environ["TELEGRAM_CHAT_ID"]
-    data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
-    urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=20).read()
+def tg(method, fields, photo=None):
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    if photo is None:
+        req = urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode())
+    else:
+        bnd = uuid.uuid4().hex
+        body = b""
+        for k, v in fields.items():
+            body += f"--{bnd}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode()
+        body += (f"--{bnd}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"chart.png\"\r\n"
+                 f"Content-Type: image/png\r\n\r\n").encode() + photo + f"\r\n--{bnd}--\r\n".encode()
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": f"multipart/form-data; boundary={bnd}"})
+    urllib.request.urlopen(req, timeout=30).read()
+
+
+def send(text, png=None):
+    chat = os.environ["TELEGRAM_CHAT_ID"]
+    if png:
+        try:
+            if len(plain(text)) <= 1000:
+                tg("sendPhoto", {"chat_id": chat, "caption": text, "parse_mode": "HTML"}, png); return
+            tg("sendPhoto", {"chat_id": chat}, png)
+        except Exception as ex:
+            print("photo send failed:", ex)
+    try:
+        tg("sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+    except Exception as ex:
+        print("html send failed, sending plain:", ex)
+        tg("sendMessage", {"chat_id": chat, "text": plain(text)})
 
 
 def load_state():
@@ -347,35 +526,43 @@ STATE_WORDS = {"pending": "waiting for entry", "active": "triggered, running", "
                "void": "void (SL hit before entry)", "sl": "SL hit (-1R)", "tp4": "1:4 hit (+4R)", "tp5": "1:5 hit (+5R)"}
 
 
-def recap_text(rows30, source, hours=24):
-    """Setups of the last `hours`, recalculated on the current data source."""
+def recap(rows30, source, hours=24):
+    """Setups of the last `hours`, recalculated on the current data source, each with its chart."""
     cutoff = time.time() * 1000 - hours * 3600000
     items = []
     for tf in TFS:
         e = run_engine(tf, rows30, forming=False)
         for s in e.setups:
-            if s["t"] < cutoff: continue
-            st = STATE_WORDS.get(s["state"], s["state"])
-            if s["state"] == "active" and s["tp4"]: st = "1:4 hit, running for 1:5"
-            items.append((s["t"], f"{s['label']} (hammer {ist(s['t'])} IST)\n"
-                                  f"Swing {f(s['A'])} → {f(s['B'])}, 38% zone {f(s['zlo'])} - {f(s['zhi'])}\n"
-                                  f"{'Buy above' if s['side']=='LONG' else 'Sell below'} {f(s['entry'])} · SL {f(s['sl'])}\n"
-                                  f"1:4 {f(s['tp'][0])} · 1:5 {f(s['tp'][1])}\nNow: {st}"))
-    head = f"📋 Updated prices ({source}): setups of the last {hours} hours\n\n"
-    if not items:
-        return head + "No setups in the last 24 hours."
-    return head + "\n\n".join(t for _, t in sorted(items)) + "\n\nReply 'took CODE' or 'skipped CODE' for each."
+            if s["t"] >= cutoff: items.append(s)
+    items.sort(key=lambda s: s["t"])
+    send(f"📋 <b>Setups of the last {hours} hours</b>\n\n"
+         f"Data: {source}\n"
+         + (f"{len(items)} setup(s) follow, each with its chart." if items else "No setups in this time."))
+    for s in items:
+        st = STATE_WORDS.get(s["state"], s["state"])
+        if s["state"] == "active" and s["tp4"]: st = "1:4 hit, running for 1:5"
+        text = setup_text(s).replace("<i>Alert only. No trade is placed.</i>", f"📊 <b>Now: {st}</b>")
+        send(text, chart_png(s["ctx"], rows30, s["t"], after=12, source=source))
 
 
-def watching_text(rows30, source):
-    lines = []
+def watching(rows30, source):
+    """Text of what the bot watches, plus the 30m legs to draw."""
+    lines, legs = [], []
     for tf in TFS:
         e = run_engine(tf, rows30, forming=False)
         for L in e.legs(len(e.R) - 1):
-            lines.append(f"{'30m' if tf=='30m' else '1H'} {L['side'].lower()}: swing {f(L['A'])} → {f(L['B'])}, 38% zone {f(L['zlo'])} - {f(L['zhi'])}")
+            tag = "30m" if tf == "30m" else "1H"
+            dot = "🟢" if L["side"] == "LONG" else "🔴"
+            lines.append(f"{dot} <b>{tag} {L['side'].lower()}</b>\n"
+                         f"      📐 Swing {f(L['A'])} → {f(L['B'])}\n"
+                         f"      📏 38% zone <b>{f(L['zlo'])} - {f(L['zhi'])}</b>")
+            if tf == "30m": legs.append(e._lctx(L))
     price = rows30[-1][4]
-    return (f"BTC 38% bot is working ✅\nData: {source}, price {f(price)}\n\n"
-            + ("Watching now:\n" + "\n".join(lines) if lines else "No 38% swing to watch right now."))
+    d, t = day_time(time.time() * 1000)
+    text = (f"✅ <b>BTC 38% bot is working</b>\n\n📅 {d}\n🕐 {t}\n💰 Price: <b>{f(price)}</b>\n"
+            f"📡 Data: {source}\n\n"
+            + ("<b>Watching now:</b>\n\n" + "\n\n".join(lines) if lines else "No 38% swing to watch right now."))
+    return text, legs
 
 
 def live():
@@ -386,18 +573,24 @@ def live():
         try:
             source, rows = fetch()
             if os.getenv("TEST_RUN") == "true":
-                send(watching_text(rows, source)); send(recap_text(rows, source)); return
+                text, legs = watching(rows, source)
+                send(text)
+                for L in legs:
+                    send(f"{'🟢' if L['side']=='LONG' else '🔴'} <b>30m {L['side'].lower()} swing now watched</b>\n"
+                         f"📏 38% zone {f(L['zlo'])} - {f(L['zhi'])}", chart_png(L, rows, source=source))
+                recap(rows, source); return
             now = time.time() * 1000
             since = max(st["since"] or 0, now - 90 * 60000)   # never send stale alerts
             sent = set(st["sent"])
             for tf in TFS:
                 e = run_engine(tf, rows)
-                for ts, key, kind, text in e.events:
+                for ts, key, kind, text, ctx in e.events:
                     bar_ms = e.bar_ms
                     if key in sent or ts + bar_ms < since: continue
-                    send(text); print(ist(ts), kind, key); sent.add(key); st["sent"].append(key)
+                    send(text, chart_png(ctx, rows, ts, source=source) if ctx else None)
+                    print(ist(ts), kind, key); sent.add(key); st["sent"].append(key)
             if first:
-                print(watching_text(rows, source)); first = False
+                print(plain(watching(rows, source)[0])); first = False
             st["since"] = now - 35 * 60000
             save_state(st)
         except Exception as ex:
@@ -415,11 +608,9 @@ def backtest(path):
         if len(p) == 5: rows.append((int(p[0]), *map(float, p[1:])))
     for tf in TFS:
         e = run_engine(tf, rows, forming=False)
-        for ts, key, kind, text in e.events:
-            if os.getenv("BT_VERBOSE") or kind != "HEADSUP":
-                print(tf, ist(ts), kind, "|", text.splitlines()[0] if not os.getenv("BT_FULL") else text)
-            else:
-                print(tf, ist(ts), kind, "|", text.splitlines()[1])
+        for ts, key, kind, text, ctx in e.events:
+            text = plain(text)
+            print(tf, ist(ts), kind, "|", " / ".join(x for x in text.splitlines() if x)[:160] if not os.getenv("BT_FULL") else text)
 
 
 if __name__ == "__main__":
