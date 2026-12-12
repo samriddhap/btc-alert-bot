@@ -359,6 +359,8 @@ def live():
             save_state(st)
         except Exception as ex:
             print("error:", ex)
+            if os.getenv("TEST_RUN") == "true":
+                raise
         if time.time() + POLL_SEC > end: break
         time.sleep(POLL_SEC)
 
