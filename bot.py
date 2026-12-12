@@ -41,6 +41,11 @@ def get_json(url):
         return json.loads(r.read().decode())
 
 
+def src_binance_perp():
+    d = get_json("https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=30m&limit=1000")
+    return [(int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4])) for k in d]
+
+
 def src_binance():
     d = get_json("https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=30m&limit=1000")
     return [(int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4])) for k in d]
@@ -51,12 +56,16 @@ def src_okx():
     return sorted((int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4])) for k in d)
 
 
-SOURCES = [("Binance BTCUSDT", src_binance), ("OKX BTC-USDT perp", src_okx)]
+# Binance BTCUSDT perpetual first (same as Sam's BTCUSDT.P chart), Binance spot as backup.
+SOURCES = [("Binance BTCUSDT perpetual", src_binance_perp), ("Binance BTCUSDT spot", src_binance),
+           ("OKX BTC-USDT perp", src_okx)]
+_SKIP = set()   # a source refused by this runner (e.g. HTTP 451) is not retried in this run
 
 
 def fetch():
     errs = []
     for name, fn in SOURCES:
+        if name in _SKIP: continue
         try:
             rows = fn()
             if len(rows) > 200:
@@ -64,6 +73,8 @@ def fetch():
             errs.append(f"{name}: only {len(rows)} candles")
         except Exception as e:
             errs.append(f"{name}: {e}")
+            if getattr(e, "code", None) in (403, 451): _SKIP.add(name)
+    if errs: print("data:", "; ".join(errs))
     raise RuntimeError("; ".join(errs))
 
 
@@ -277,7 +288,8 @@ class Engine:
             code = ("L" if L["side"] == "LONG" else "S") + time.strftime("%d%H%M", time.gmtime(t / 1000 + 19800)) + ("" if self.tf == "30m" else "h")
             label = f"{'🟢' if L['side']=='LONG' else '🔴'} {tag} {L['side']} #{code}"
             s = dict(id=sid, leg=L["id"], side=L["side"], entry=entry, sl=sl, tp=tp, age=0,
-                     state="pending", done=False, tp4=False, label=label, t=t)
+                     state="pending", done=False, tp4=False, label=label, t=t,
+                     A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], code=code)
             self.setups.append(s)
             word = "Buy above" if L["side"] == "LONG" else "Sell below"
             self._emit(t, f"SET:{sid}", "SETUP",
@@ -324,6 +336,30 @@ def save_state(st):
     with open(STATE_FILE, "w") as fh: json.dump(st, fh)
 
 
+STATE_WORDS = {"pending": "waiting for entry", "active": "triggered, running", "cancelled": "cancelled (no entry in 3 candles)",
+               "void": "void (SL hit before entry)", "sl": "SL hit (-1R)", "tp4": "1:4 hit (+4R)", "tp5": "1:5 hit (+5R)"}
+
+
+def recap_text(rows30, source, hours=24):
+    """Setups of the last `hours`, recalculated on the current data source."""
+    cutoff = time.time() * 1000 - hours * 3600000
+    items = []
+    for tf in TFS:
+        e = run_engine(tf, rows30, forming=False)
+        for s in e.setups:
+            if s["t"] < cutoff: continue
+            st = STATE_WORDS.get(s["state"], s["state"])
+            if s["state"] == "active" and s["tp4"]: st = "1:4 hit, running for 1:5"
+            items.append((s["t"], f"{s['label']} (hammer {ist(s['t'])} IST)\n"
+                                  f"Swing {f(s['A'])} → {f(s['B'])}, 38% zone {f(s['zlo'])} - {f(s['zhi'])}\n"
+                                  f"{'Buy above' if s['side']=='LONG' else 'Sell below'} {f(s['entry'])} · SL {f(s['sl'])}\n"
+                                  f"1:4 {f(s['tp'][0])} · 1:5 {f(s['tp'][1])}\nNow: {st}"))
+    head = f"📋 Updated prices ({source}): setups of the last {hours} hours\n\n"
+    if not items:
+        return head + "No setups in the last 24 hours."
+    return head + "\n\n".join(t for _, t in sorted(items)) + "\n\nReply 'took CODE' or 'skipped CODE' for each."
+
+
 def watching_text(rows30, source):
     lines = []
     for tf in TFS:
@@ -343,7 +379,7 @@ def live():
         try:
             source, rows = fetch()
             if os.getenv("TEST_RUN") == "true":
-                send(watching_text(rows, source)); return
+                send(watching_text(rows, source)); send(recap_text(rows, source)); return
             now = time.time() * 1000
             since = max(st["since"] or 0, now - 90 * 60000)   # never send stale alerts
             sent = set(st["sent"])
