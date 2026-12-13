@@ -16,7 +16,7 @@ Run modes:
   python bot.py backtest X.csv  replay a 30m CSV (ms,open,high,low,close) and print alerts
 Every alert goes out as a picture of the Binance candles with the swing, the Fib levels and
 the 38% zone drawn on it (matplotlib), with the alert text as its caption.
-Secrets: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
+Secrets: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, optional TELEGRAM_GROUP_ID (friends' group copy).
 """
 import html, io, json, os, re, sys, time, uuid, urllib.parse, urllib.request
 
@@ -534,8 +534,22 @@ def tg(method, fields, photo=None):
     urllib.request.urlopen(req, timeout=30).read()
 
 
+def for_group(text):
+    # Friends' group copy: same alert, without Sam's "valid / took CODE" questions.
+    return re.sub(r"❓ <b>Is this a valid setup\?</b>.*?\n\n(?=<i>Alert only)", "", text, flags=re.S)
+
+
 def send(text, png=None):
-    chat = os.environ["TELEGRAM_CHAT_ID"]
+    send_to(os.environ["TELEGRAM_CHAT_ID"], text, png)
+    group = os.getenv("TELEGRAM_GROUP_ID", "").strip()
+    if group:
+        try:
+            send_to(group, for_group(text), png)
+        except Exception as ex:
+            print("group send failed:", ex)
+
+
+def send_to(chat, text, png=None):
     if png:
         try:
             if len(plain(text)) <= 1000:
