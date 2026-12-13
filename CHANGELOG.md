@@ -9,6 +9,17 @@ Newest first. Each entry says what changed and how to undo it.
   Then on the Actions page cancel the running "BTC 38% alerts" run and press Run workflow
   with the test box unticked, so the live watch picks up the old code.
 - Only the fresh high/low rule: set FRESH_REQ to 0 in alerts.yml (env) and restart the run.
+- Only the close-for-void rule: set VOID_ON_CLOSE to 0 in alerts.yml (env) and restart the run.
+
+## 13 Dec 2026, 4:45 PM IST: 0ebbc40 void only on a candle close
+Sam's rule after the 13 Dec 3:30 PM long: a waiting setup is VOID when a candle CLOSES
+below the hammer low (long) or above the hammer high (short) before any clean close past
+the entry. A wick through the hammer low/high that closes back no longer voids it.
+- Void alert now says at what price the candle closed past the hammer low/high.
+- Heads-up alerts now say "Not a trade yet": a setup with entry and SL comes only if a hammer forms.
+- On past data (Nov 8 to Dec 12) void alerts went from 26 to 18; those setups kept waiting
+  (most were then cancelled after 3 candles).
+- Name to undo it: "roll back the close-for-void rule" = roll back to d233777, or set VOID_ON_CLOSE=0.
 
 ## 13 Dec 2026, 2:25 AM IST: d233777 fresh high / low rule
 Sam's rule after S130000: a hammer counts only when it makes a FRESH extreme on the pullback.
