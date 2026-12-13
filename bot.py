@@ -9,7 +9,7 @@ Watches BTCUSDT on 30m and 1H, the way Sam trades it:
   4. Setup when a hammer closes at the zone (long: wick into the zone, close above the
      38% level; short: mirror). Buy above hammer high, SL at its low, targets 1:4 and 1:5.
      Tags: liquidity sweep (wick took out the last 6 candles' low) and slow pullback.
-  5. Triggered / cancelled (not triggered within 3 candles, or SL hit first = void),
+  5. Triggered / cancelled (not triggered within 3 candles, or a candle CLOSES past SL first = void),
      then 1:4, 1:5 or SL hit.
 Run modes:
   python bot.py                 live loop (GitHub Actions), RUN_MINUTES long
@@ -30,6 +30,7 @@ CROSS_PCT = float(os.getenv("CROSS_PCT", 0.05)) / 100  # entry counts only when 
 SWEEP_LOOK = 6
 FRESH_REQ = os.getenv("FRESH_REQ", "1") == "1"   # hammer must make a fresh high (short) / low (long) of the pullback
 NOISE_MAX = int(os.getenv("NOISE_MAX", 3))         # max earlier pullback candles allowed to trade in the 38% zone
+VOID_ON_CLOSE = os.getenv("VOID_ON_CLOSE", "1") == "1"  # void needs a candle CLOSE past the hammer low/high, not a wick
 BREAK = float(os.getenv("BREAK", 0.1))  # leg dropped once a candle closes past the 48% level
 MAX_SETUPS_PER_LEG = 2
 RR = (4, 5)
@@ -250,7 +251,8 @@ class Engine:
                            f"📏 38% zone: <b>{f(L['zlo'])} - {f(L['zhi'])}</b>\n"
                            f"📐 Swing: {f(L['A'])} → {f(L['B'])}\n"
                            f"      ({ist(self.R[L['a']][0])} → {ist(self.R[L['b']][0])})\n\n"
-                           f"🔎 Watch for a hammer {'closing above' if L['side']=='LONG' else 'closing below'} the zone.",
+                           f"🔎 Watch for a hammer {'closing above' if L['side']=='LONG' else 'closing below'} the zone.\n"
+                           f"⏳ <b>Not a trade yet.</b> A setup alert with entry and SL comes only if a hammer forms.",
                            self._lctx(L))
 
         # 2) pending setups: trigger / void / cancel, then results
@@ -260,14 +262,23 @@ class Engine:
                 buf = s["entry"] * CROSS_PCT
                 if s["side"] == "LONG":
                     touch, hit_sl, clean = h >= s["entry"], l <= s["sl"], c >= s["entry"] + buf
+                    shut = c < s["sl"]
                 else:
                     touch, hit_sl, clean = l <= s["entry"], h >= s["sl"], c <= s["entry"] - buf
+                    shut = c > s["sl"]
                 clean = closed and clean
+                # Sam (13 Dec): void = a candle CLOSES past the hammer low (long) / high (short)
+                # before any clean close past the entry. A wick through it alone doesn't void.
+                if VOID_ON_CLOSE: hit_sl = closed and shut
                 if hit_sl and not clean:
                     s["state"] = "void"; s["done"] = True
+                    side_w = "below the hammer low" if s["side"] == "LONG" else "above the hammer high"
+                    why = (f"A candle closed at <b>{f(c)}</b>, {side_w} ({f(s['sl'])}), before any candle "
+                           f"closed cleanly past the entry {f(s['entry'])}." if VOID_ON_CLOSE else
+                           f"Stop loss {f(s['sl'])} was hit before any candle closed cleanly past the entry {f(s['entry'])}.")
                     self._emit(t, f"VOID:{s['id']}", "VOID",
-                               f"{self._sh(s, '⚪ <b>VOID, NO TRADE</b>')}\n\n{when(t)}\n\n"
-                               f"Stop loss {f(s['sl'])} was hit before any candle closed cleanly past the entry {f(s['entry'])}.", s["ctx"])
+                               f"{self._sh(s, '⚪ <b>VOID, NO TRADE</b>')}\n\n{when(t + self.bar_ms, 'Candle closed') if VOID_ON_CLOSE else when(t)}\n\n"
+                               f"{why}", s["ctx"])
                     continue
                 if clean:
                     s["state"] = "active"
@@ -552,7 +563,7 @@ def save_state(st):
 
 
 STATE_WORDS = {"pending": "waiting for entry", "active": "triggered, running", "cancelled": "cancelled (no entry in 3 candles)",
-               "void": "void (SL hit before entry)", "sl": "SL hit (-1R)", "tp4": "1:4 hit (+4R)", "tp5": "1:5 hit (+5R)"}
+               "void": "void (closed past hammer low/high before entry)", "sl": "SL hit (-1R)", "tp4": "1:4 hit (+4R)", "tp5": "1:5 hit (+5R)"}
 
 
 def recap(rows30, source, hours=24):
