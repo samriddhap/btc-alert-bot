@@ -11,6 +11,12 @@ Newest first. Each entry says what changed and how to undo it.
 - Only the fresh high/low rule: set FRESH_REQ to 0 in alerts.yml (env) and restart the run.
 - Only the close-for-void rule: set VOID_ON_CLOSE to 0 in alerts.yml (env) and restart the run.
 
+## 13 Dec 2026, 4:40 PM IST: 72e04e0 + e3668e4 friends' group copy
+Every alert is also posted to the Telegram group "BTC 38% Alerts" (secret TELEGRAM_GROUP_ID),
+without the "Is this a valid setup? / took CODE" lines. Sam's private chat is unchanged.
+No trading rule changed.
+Undo: delete the TELEGRAM_GROUP_ID secret (group copy stops at the next run), or roll back to bf19486.
+
 ## 13 Dec 2026, 4:45 PM IST: 0ebbc40 void only on a candle close
 Sam's rule after the 13 Dec 3:30 PM long: a waiting setup is VOID when a candle CLOSES
 below the hammer low (long) or above the hammer high (short) before any clean close past
