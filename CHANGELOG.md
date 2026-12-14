@@ -10,6 +10,32 @@ Newest first. Each entry says what changed and how to undo it.
   with the test box unticked, so the live watch picks up the old code.
 - Only the fresh high/low rule: set FRESH_REQ to 0 in alerts.yml (env) and restart the run.
 - Only the close-for-void rule: set VOID_ON_CLOSE to 0 in alerts.yml (env) and restart the run.
+- Only the close-swing rule ("roll back the close-swing rule"): set CLOSE_SWINGS to 0 in alerts.yml (env)
+  and restart the run, or roll back to 594647f.
+
+## 14 Dec 2026, 7:30 PM IST: 93fd089 close-based swings ("roll back the close-swing rule")
+Sam's lesson (14 Dec): swings must be drawn on candle CLOSES as well as on wicks.
+- The bot now finds a second set of swings on closing prices (zigzag on closes, smallest leg 1.8%,
+  env MIN_LEG_CLOSE) next to the wick swings (smallest leg 3%). Close-swing alerts say "(on closes)".
+- On a close swing the 38% level is the close-based level only, and two checks are a little looser:
+  hammer wick at least 1.25x its body (CLOSE_BODY_X; wick swings still need 1.5x) and the hammer may sit
+  up to 0.1% under the pullback's high / over its low and still count as fresh (CLOSE_FRESH_TOL).
+- Wick-swing setups are unchanged.
+- Backtest, ~6 days of perp candles: 30m setups 5 -> 10, 1H setups 4 -> 10, heads-ups 23 -> 31.
+  3000 candles: 30m setups 40 -> 59, 1H setups 26 -> 42.
+- Undo: CLOSE_SWINGS=0, or roll back to 594647f.
+
+### Reference example: 14 Dec 2026, 12:00 AM IST, 30m SHORT (S140000)
+Sam: "a very clean, very good trade". This is the model setup to catch, long or short.
+- Swing drawn on closes: high 48,628 (13 Dec 1:00 PM close) to low 47,645 (13 Dec 10:00 PM close),
+  38% = 48,021. Sam's spot chart: 48,682.89 -> 47,649.01, 0.382 = 48,043.95.
+- Clean pullback up to the 38% level, neat inverted hammer there (perp 00:00 candle 48,036 / 48,126 /
+  47,932 / 47,967), small stop. Sell below 47,932, SL 48,126, 1:4 = 47,154, 1:5 = 46,959.
+  Price later fell past both targets (low 47,101 at 7:30 AM, 46,834 by 2 PM).
+- Why the old bot missed it: the wick swing was only 2.7% (rule 3%), the hammer wick was 1.3x its body
+  (rule 1.5x) and the 11:30 PM candle's high was 0.08% higher. All three are now handled on close swings.
+- Note: the clean close below 47,932 came on the 6th candle (3:00 AM). Under the 3-candle entry rule
+  the bot sends the setup, then CANCELLED at 1:30 AM. The entry window was not changed.
 
 ## 13 Dec 2026, 4:40 PM IST: 72e04e0 + e3668e4 friends' group copy
 Every alert is also posted to the Telegram group "BTC 38% Alerts" (secret TELEGRAM_GROUP_ID),
