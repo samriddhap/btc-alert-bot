@@ -23,6 +23,10 @@ import html, io, json, os, re, sys, time, uuid, urllib.parse, urllib.request
 FIB = 0.382
 ZZ_PCT = float(os.getenv("ZZ_PCT", 1.2)) / 100     # swing turn size (zigzag)
 MIN_LEG = float(os.getenv("MIN_LEG", 3.0)) / 100   # smallest A->B leg watched
+CLOSE_SWINGS = os.getenv("CLOSE_SWINGS", "1") == "1"   # also find swings on candle CLOSES (Sam, 14 Dec)
+MIN_LEG_CLOSE = float(os.getenv("MIN_LEG_CLOSE", 1.8)) / 100   # smallest close-to-close leg watched
+CLOSE_BODY_X = float(os.getenv("CLOSE_BODY_X", 1.25))   # close swings: hammer wick >= this x body (wick swings: 1.5)
+CLOSE_FRESH_TOL = float(os.getenv("CLOSE_FRESH_TOL", 0.1)) / 100   # close swings: hammer may sit this close under the pullback high
 MAJOR_BARS = int(os.getenv("MAJOR_BARS", 47))      # lookback for the "major" swing
 HU_PCT = float(os.getenv("HU_PCT", 0.3)) / 100     # heads-up distance from the zone
 EXPIRY = 3                                          # candles for entry to trigger
@@ -135,6 +139,8 @@ class Engine:
         self.R = []
         self.piv = []          # confirmed zigzag pivots: (idx, 'H'|'L')
         self.mode, self.ext = None, None
+        self.pivc = []         # zigzag pivots on candle closes: (idx, 'H'|'L')
+        self.cmode, self.cext = None, None
         self.setups = []       # pending/active setups
         self.legcount = {}     # leg id -> setups made
         self.skipped = []      # (t, side, fresh, noise) setups dropped by the fresh/chop rule
@@ -155,38 +161,56 @@ class Engine:
             elif h >= self.R[self.ext][3] * (1 + ZZ_PCT):
                 self.piv.append((self.ext, "L")); self.mode, self.ext = "up", i
 
+    # zigzag on candle closes (swings drawn on closing prices)
+    def _zzc(self, i):
+        c = self.R[i][4]
+        if self.cmode is None:
+            self.cmode, self.cext = "up", i; return
+        if self.cmode == "up":
+            if c >= self.R[self.cext][4]: self.cext = i
+            elif c <= self.R[self.cext][4] * (1 - ZZ_PCT):
+                self.pivc.append((self.cext, "H")); self.cmode, self.cext = "down", i
+        else:
+            if c <= self.R[self.cext][4]: self.cext = i
+            elif c >= self.R[self.cext][4] * (1 + ZZ_PCT):
+                self.pivc.append((self.cext, "L")); self.cmode, self.cext = "up", i
+
     def legs(self, i):
         """Active legs at closed bar i. Returns list of dicts."""
         R, out = self.R, []
-        for side in ("LONG", "SHORT"):
-            typ = "L" if side == "LONG" else "H"
-            cands = []
-            for j, tp in reversed(self.piv):
-                if tp != typ or i - j > 200: continue
-                seg = R[j:i + 1]
-                if side == "LONG":
-                    if min(r[3] for r in seg) < R[j][3]: continue      # A broken
-                    b = max(range(j + 1, i + 1), key=lambda k: R[k][2]) if i > j else None
-                    if b is None: continue
-                    size = (R[b][2] - R[j][3]) / R[j][3]
-                else:
-                    if max(r[2] for r in seg) > R[j][2]: continue
-                    b = min(range(j + 1, i + 1), key=lambda k: R[k][3]) if i > j else None
-                    if b is None: continue
-                    size = (R[j][2] - R[b][3]) / R[j][2]
-                # invalid once a candle closes clearly through the 38% level (BREAK_PCT past it)
-                deep = (R[b][2] - (FIB + BREAK) * (R[b][2] - R[j][3])) if side == "LONG" else (R[b][3] + (FIB + BREAK) * (R[j][2] - R[b][3]))
-                gone = any((r[4] < deep) if side == "LONG" else (r[4] > deep) for r in R[b + 1:i + 1])
-                if size >= MIN_LEG and b - j >= 3 and not gone:
-                    cands.append((j, b, size))
-            if not cands: continue
-            picks = {cands[0][0]: ("recent", cands[0])}          # most recent swing
-            inwin = [c for c in cands if i - c[0] <= MAJOR_BARS]
-            if inwin:
-                big = max(inwin, key=lambda c: c[2])
-                if big[0] not in picks: picks[big[0]] = ("major", big)
-            for j, (name, (a, b, size)) in picks.items():
-                out.append(self._leg(side, a, b, name, i))
+        for basis in (("wick", "close") if CLOSE_SWINGS else ("wick",)):
+            cl = basis == "close"
+            hi, lo = (4, 4) if cl else (2, 3)          # price used for highs / lows
+            piv, minleg = (self.pivc, MIN_LEG_CLOSE) if cl else (self.piv, MIN_LEG)
+            for side in ("LONG", "SHORT"):
+                typ = "L" if side == "LONG" else "H"
+                cands = []
+                for j, tp in reversed(piv):
+                    if tp != typ or i - j > 200: continue
+                    seg = R[j:i + 1]
+                    if side == "LONG":
+                        if min(r[lo] for r in seg) < R[j][lo]: continue      # A broken
+                        b = max(range(j + 1, i + 1), key=lambda k: R[k][hi]) if i > j else None
+                        if b is None: continue
+                        size = (R[b][hi] - R[j][lo]) / R[j][lo]
+                    else:
+                        if max(r[hi] for r in seg) > R[j][hi]: continue
+                        b = min(range(j + 1, i + 1), key=lambda k: R[k][lo]) if i > j else None
+                        if b is None: continue
+                        size = (R[j][hi] - R[b][lo]) / R[j][hi]
+                    # invalid once a candle closes clearly through the 38% level (BREAK_PCT past it)
+                    deep = (R[b][hi] - (FIB + BREAK) * (R[b][hi] - R[j][lo])) if side == "LONG" else (R[b][lo] + (FIB + BREAK) * (R[j][hi] - R[b][lo]))
+                    gone = any((r[4] < deep) if side == "LONG" else (r[4] > deep) for r in R[b + 1:i + 1])
+                    if size >= minleg and b - j >= 3 and not gone:
+                        cands.append((j, b, size))
+                if not cands: continue
+                picks = {cands[0][0]: ("recent", cands[0])}          # most recent swing
+                inwin = [c for c in cands if i - c[0] <= MAJOR_BARS]
+                if inwin:
+                    big = max(inwin, key=lambda c: c[2])
+                    if big[0] not in picks: picks[big[0]] = ("major", big)
+                for j, (name, (a, b, size)) in picks.items():
+                    out.append(self._leg(side, a, b, name + (" (on closes)" if cl else ""), i, cl))
         # drop a leg whose zone duplicates another's
         uniq = []
         for L in out:
@@ -194,8 +218,14 @@ class Engine:
                 uniq.append(L)
         return uniq
 
-    def _leg(self, side, a, b, name, i):
+    def _leg(self, side, a, b, name, i, cl=False):
         R = self.R
+        if cl:   # swing drawn on candle closes
+            A, B = R[a][4], R[b][4]
+            lw = B - FIB * (B - A) if side == "LONG" else B + FIB * (A - B)
+            deep = B - 0.618 * (B - A) if side == "LONG" else B + 0.618 * (A - B)
+            return dict(side=side, a=a, b=b, A=A, B=B, lvl=lw, zlo=lw, zhi=lw, deep=deep, name=name,
+                        basis="close", id=f"{self.tf}:{side}:C:{R[a][0]}")
         if side == "LONG":
             A, B = R[a][3], R[b][2]
             Ab, Bb = min(R[a][1], R[a][4]), max(R[b][1], R[b][4])
@@ -226,6 +256,7 @@ class Engine:
         if closed:
             self.R.append(bar); i = len(self.R) - 1
             self._zz(i)
+            if CLOSE_SWINGS: self._zzc(i)
             prev_legs = self.legs(i - 1) if i >= 1 else []
         else:
             i = len(self.R)          # index the bar would get
@@ -354,12 +385,17 @@ class Engine:
                 sweep = h > max(r[2] for r in self.R[max(0, i - SWEEP_LOOK):i])
                 entry, sl = l, h
                 tp = [entry - r * (sl - entry) for r in RR]
+            if not shape and L.get("basis") == "close":
+                bx = CLOSE_BODY_X
+                shape = ((lw_ >= bx * body and lw_ >= 0.45 * rng and uw_ <= 0.35 * rng) if L["side"] == "LONG"
+                         else (uw_ >= bx * body and uw_ >= 0.45 * rng and lw_ <= 0.35 * rng))
             if not (shape and at_zone): continue
             pb = self.R[L["b"] + 1:i]
+            ftol = CLOSE_FRESH_TOL if L.get("basis") == "close" else 0
             if L["side"] == "LONG":
-                fresh = all(l < r[3] for r in pb)
+                fresh = all(l < r[3] * (1 + ftol) for r in pb)
             else:
-                fresh = all(h > r[2] for r in pb)
+                fresh = all(h > r[2] * (1 - ftol) for r in pb)
             pad = L["zhi"] * 0.001
             noise = sum(1 for r in pb if r[3] <= L["zhi"] + pad and r[2] >= L["zlo"] - pad)
             if FRESH_REQ and (not fresh or noise > NOISE_MAX):
