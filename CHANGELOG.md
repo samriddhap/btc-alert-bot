@@ -14,6 +14,15 @@ Newest first. Each entry says what changed and how to undo it.
   and restart the run, or roll back to 594647f.
 - Only the clean-retracement rule ("roll back the clean-retracement rule"): set CLEAN_RETRACE to 0 in
   alerts.yml (env) and restart the run, or roll back to 4f91fe1.
+- Only the readable-name rule ("roll back the readable-name rule"): set READABLE_NAMES to 0 in
+  alerts.yml (env) and restart the run, or roll back to c75a9c7.
+
+## 16 Dec 2026, 10:15 PM IST: 709f257 readable trade names ("roll back the readable-name rule")
+Sam found codes like S161730h hard to read. Every setup is now named by its date, IST hammer-candle time,
+timeframe and direction, e.g. "16 Dec, 5:30 PM, 1H Short". The name is the headline of every setup,
+entry, cancel, void and target/stop-loss alert, in his chat and the friends' group; the old code stays
+under it as "ref S161730h". The "valid / took" lines use the new name. Setups saved before this change
+keep the old code headline. Engine and levels unchanged. Undo: READABLE_NAMES=0 or roll back to c75a9c7.
 
 ## 16 Dec 2026, 4:30 PM IST: 0a9abfe clean-retracement rule ("roll back the clean-retracement rule")
 Sam's lesson (16 Dec, S161530, 30m short at 3:30 PM, swing 45,227 -> 43,368): not a valid setup. The pullback
