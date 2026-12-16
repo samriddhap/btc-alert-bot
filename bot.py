@@ -35,6 +35,9 @@ SWEEP_LOOK = 6
 FRESH_REQ = os.getenv("FRESH_REQ", "1") == "1"   # hammer must make a fresh high (short) / low (long) of the pullback
 NOISE_MAX = int(os.getenv("NOISE_MAX", 3))         # max earlier pullback candles allowed to trade in the 38% zone
 VOID_ON_CLOSE = os.getenv("VOID_ON_CLOSE", "1") == "1"  # void needs a candle CLOSE past the hammer low/high, not a wick
+CLEAN_RETRACE = os.getenv("CLEAN_RETRACE", "1") == "1"   # pullback must be clean: solid bodies, no wicky chop (Sam, 16 Dec, S161530)
+RQ_BODY = float(os.getenv("RQ_BODY", 35)) / 100   # pullback candles: average body at least this share of the candle
+RQ_EFF = float(os.getenv("RQ_EFF", 25)) / 100     # pullback: net move at least this share of the candles' total size
 BREAK = float(os.getenv("BREAK", 0.1))  # leg dropped once a candle closes past the 48% level
 MAX_SETUPS_PER_LEG = 2
 RR = (4, 5)
@@ -401,6 +404,12 @@ class Engine:
             if FRESH_REQ and (not fresh or noise > NOISE_MAX):
                 self.skipped.append((t, L["side"], fresh, noise))
                 continue
+            rq = retrace_quality(pb, L["side"])
+            clean = rq["n"] == 0 or (rq["body"] >= RQ_BODY and rq["eff"] >= RQ_EFF)
+            if CLEAN_RETRACE and not clean:
+                self.skipped.append((t, L["side"], fresh, f"{noise}, pullback not clean "
+                                     f"(bodies {rq['body']:.0%}, straight {rq['eff']:.0%})"))
+                continue
             imp_bars, pb_bars = L["b"] - L["a"], i - L["b"]
             imp_move, pb_move = abs(L["B"] - L["A"]), abs(L["B"] - (l if L["side"] == "LONG" else h))
             slow = pb_bars > 0 and (pb_move / pb_bars) <= (imp_move / max(imp_bars, 1))
@@ -413,10 +422,22 @@ class Engine:
             s = dict(id=sid, leg=L["id"], side=L["side"], entry=entry, sl=sl, tp=tp, age=0,
                      state="pending", done=False, tp4=False, label=label, t=t,
                      A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], code=code,
-                     dot=dot, tag=tag, ctx=ctx, sweep=sweep, slow=slow, name=L["name"], fresh=fresh, noise=noise)
+                     dot=dot, tag=tag, ctx=ctx, sweep=sweep, slow=slow, name=L["name"], fresh=fresh, noise=noise, rq=rq)
             self.setups.append(s)
             self._emit(t, f"SET:{sid}", "SETUP", setup_text(s), ctx)
         self.setups = [s for s in self.setups if not s["done"] or s["t"] > t - 50 * self.bar_ms]
+
+
+def retrace_quality(pb, side):
+    """How clean the pullback before the hammer is (Sam, 16 Dec): solid bodies, moving the pullback way.
+    body = average body / candle size; eff = net move / total size of the candles (1.0 = one straight push)."""
+    n = len(pb)
+    if n == 0: return dict(n=0, body=1.0, eff=1.0)
+    up = side == "SHORT"            # a short's pullback goes up, a long's goes down
+    body = sum(abs(r[4] - r[1]) / max(r[2] - r[3], 1e-9) for r in pb) / n
+    net = (pb[-1][4] - pb[0][1]) * (1 if up else -1)
+    path = sum(r[2] - r[3] for r in pb)
+    return dict(n=n, body=round(body, 2), eff=round(net / max(path, 1e-9), 2))
 
 
 def run_engine(tf, rows30, forming=True):
@@ -448,7 +469,8 @@ def setup_text(s, top=None):
             f"💧 Sweep of recent {sw}: {'yes' if s['sweep'] else 'no'}\n"
             f"🐢 Slow pullback: {'yes' if s['slow'] else 'no'}\n"
             f"✨ Fresh {sw} on the pullback: {'yes' if s.get('fresh', True) else 'no'}\n"
-            f"〰️ Chop at the zone before it: {s.get('noise', 0)} candle(s)\n\n"
+            f"〰️ Chop at the zone before it: {s.get('noise', 0)} candle(s)\n"
+            f"🧹 Pullback candles: bodies {s.get('rq', {}).get('body', 1):.0%}, straight {s.get('rq', {}).get('eff', 1):.0%}\n\n"
             f"❓ <b>Is this a valid setup?</b> Tell Claude <code>valid {s['code']}</code> or "
             f"<code>not valid {s['code']}</code> and why (e.g. retracement not visible).\n"
             f"If you trade it: <code>took {s['code']}</code> / <code>skipped {s['code']}</code>\n\n"
