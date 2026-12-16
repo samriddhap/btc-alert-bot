@@ -12,6 +12,21 @@ Newest first. Each entry says what changed and how to undo it.
 - Only the close-for-void rule: set VOID_ON_CLOSE to 0 in alerts.yml (env) and restart the run.
 - Only the close-swing rule ("roll back the close-swing rule"): set CLOSE_SWINGS to 0 in alerts.yml (env)
   and restart the run, or roll back to 594647f.
+- Only the clean-retracement rule ("roll back the clean-retracement rule"): set CLEAN_RETRACE to 0 in
+  alerts.yml (env) and restart the run, or roll back to 4f91fe1.
+
+## 16 Dec 2026, 4:30 PM IST: 0a9abfe clean-retracement rule ("roll back the clean-retracement rule")
+Sam's lesson (16 Dec, S161530, 30m short at 3:30 PM, swing 45,227 -> 43,368): not a valid setup. The pullback
+up from the low was not a clean retracement: wicks on both sides, bodies not closing well, candles not
+stretching up. A retracement must look clean after a trend, with no wicky, volatile candles.
+- New: the candles between the swing end and the hammer must have an average body of at least 35% of the
+  candle (RQ_BODY) and move at least 25% straight (net move / total candle size, RQ_EFF). A hammer right after
+  the swing candle (no pullback candles) passes.
+- Setup alerts now show a line "Pullback candles: bodies X%, straight Y%".
+- Backtest on Binance perp 9-16 Dec, 30m + 1H: 26 setups before, 20 after. Dropped: S161530, S160630,
+  S160730, L132200, the 10 Dec 11:30 PM 30m short and S131830h. Kept: S140000 (model trade), S140800 (1:5
+  winner) and L152030h. S161530 measured bodies 25%, straight 25%.
+- Undo: CLEAN_RETRACE=0, or loosen with RQ_BODY / RQ_EFF (percent).
 
 ## 14 Dec 2026, 7:30 PM IST: 93fd089 close-based swings ("roll back the close-swing rule")
 Sam's lesson (14 Dec): swings must be drawn on candle CLOSES as well as on wicks.
