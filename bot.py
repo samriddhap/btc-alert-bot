@@ -34,6 +34,7 @@ CROSS_PCT = float(os.getenv("CROSS_PCT", 0.05)) / 100  # entry counts only when 
 SWEEP_LOOK = 6
 FRESH_REQ = os.getenv("FRESH_REQ", "1") == "1"   # hammer must make a fresh high (short) / low (long) of the pullback
 NOISE_MAX = int(os.getenv("NOISE_MAX", 3))         # max earlier pullback candles allowed to trade in the 38% zone
+READABLE_NAMES = os.getenv("READABLE_NAMES", "1") == "1"  # name trades "16 Dec, 5:30 PM, 1H Short" (Sam, 16 Dec)
 VOID_ON_CLOSE = os.getenv("VOID_ON_CLOSE", "1") == "1"  # void needs a candle CLOSE past the hammer low/high, not a wick
 CLEAN_RETRACE = os.getenv("CLEAN_RETRACE", "1") == "1"   # pullback must be clean: solid bodies, no wicky chop (Sam, 16 Dec, S161530)
 RQ_BODY = float(os.getenv("RQ_BODY", 35)) / 100   # pullback candles: average body at least this share of the candle
@@ -252,7 +253,7 @@ class Engine:
     def _sh(self, s, word):
         """Header of a message about an existing setup."""
         return (f"{word}\n{s['dot']} <b>{s['side']} · BTC {s['tag']}</b> {s['dot']}\n"
-                f"🆔 <code>{s['code']}</code>")
+                f"{tline(s)}")
 
     def step(self, bar, closed=True):
         """Feed one candle. closed=False: forming candle, touch events only."""
@@ -416,12 +417,15 @@ class Engine:
             self.legcount[L["id"]] = self.legcount.get(L["id"], 0) + 1
             sid = f"{L['id']}:{t}"
             code = ("L" if L["side"] == "LONG" else "S") + time.strftime("%d%H%M", time.gmtime(t / 1000 + 19800)) + ("" if self.tf == "30m" else "h")
+            g = time.gmtime(t / 1000 + 19800)
+            title = (f"{g.tm_mday} {time.strftime('%b', g)}, {time.strftime('%I:%M %p', g).lstrip('0')}, "
+                     f"{'30m' if self.tf == '30m' else '1H'} {'Long' if L['side'] == 'LONG' else 'Short'}") if READABLE_NAMES else None
             dot = "🟢" if L["side"] == "LONG" else "🔴"
             label = f"{dot} {tag} {L['side']} #{code}"
             ctx = dict(self._lctx(L), entry=entry, sl=sl, tp=tp, t=t)
             s = dict(id=sid, leg=L["id"], side=L["side"], entry=entry, sl=sl, tp=tp, age=0,
                      state="pending", done=False, tp4=False, label=label, t=t,
-                     A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], code=code,
+                     A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], code=code, title=title,
                      dot=dot, tag=tag, ctx=ctx, sweep=sweep, slow=slow, name=L["name"], fresh=fresh, noise=noise, rq=rq)
             self.setups.append(s)
             self._emit(t, f"SET:{sid}", "SETUP", setup_text(s), ctx)
@@ -452,12 +456,23 @@ def run_engine(tf, rows30, forming=True):
     return e
 
 
+def tname(s):
+    """Readable trade name, e.g. 16 Dec, 5:30 PM, 1H Short (old code if names are off)."""
+    return s.get("title") or s["code"]
+
+
+def tline(s):
+    if s.get("title"):
+        return f"🏷 <b>{s['title']}</b>\n<i>ref {s['code']}</i>"
+    return f"🆔 <code>{s['code']}</code>"
+
+
 def setup_text(s, top=None):
     word = "Buy above" if s["side"] == "LONG" else "Sell below"
     sw = "low" if s["side"] == "LONG" else "high"
     return ((top + "\n\n" if top else "") +
             f"{s['dot']}{s['dot']} <b>{s['side']} SETUP · BTC {s['tag']}</b> {s['dot']}{s['dot']}\n"
-            f"🆔 <code>{s['code']}</code>\n\n"
+            f"{tline(s)}\n\n"
             f"{when(s['t'], 'Hammer candle')}\n\n"
             f"<b>▶️ {word}: {f(s['entry'])}</b>\n\n"
             f"🛑 Stop loss: {f(s['sl'])}\n"
@@ -471,9 +486,9 @@ def setup_text(s, top=None):
             f"✨ Fresh {sw} on the pullback: {'yes' if s.get('fresh', True) else 'no'}\n"
             f"〰️ Chop at the zone before it: {s.get('noise', 0)} candle(s)\n"
             f"🧹 Pullback candles: bodies {s.get('rq', {}).get('body', 1):.0%}, straight {s.get('rq', {}).get('eff', 1):.0%}\n\n"
-            f"❓ <b>Is this a valid setup?</b> Tell Claude <code>valid {s['code']}</code> or "
-            f"<code>not valid {s['code']}</code> and why (e.g. retracement not visible).\n"
-            f"If you trade it: <code>took {s['code']}</code> / <code>skipped {s['code']}</code>\n\n"
+            f"❓ <b>Is this a valid setup?</b> Tell Claude <code>valid {tname(s)}</code> or "
+            f"<code>not valid {tname(s)}</code> and why (e.g. retracement not visible).\n"
+            f"If you trade it: <code>took {tname(s)}</code> / <code>skipped {tname(s)}</code>\n\n"
             f"<i>Alert only. No trade is placed.</i>")
 
 
