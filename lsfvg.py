@@ -7,9 +7,11 @@ The three checks (from the reel Sam sent, short side; longs are the mirror image
   2. SHIFT: within SHIFT_BARS candles a candle CLOSES below the last swing low before the
      sweep (market structure shift), without first going above the sweep high.
   3. FVG RETEST: the down move leaves a fair value gap (candle 1 low above candle 3 high).
-     Setup alert goes out; entry is a sell when price comes back up into the FVG.
-     SL just above the FVG (small risk), target = the sell-side liquidity below
-     (the next untouched swing low), with 1:2 and 1:3 shown too.
+     -> "setup forming" message. When price comes back and a SELL candle forms at the FVG
+     -> "setup FORMED" message: sell below that candle's low, SL above it / the FVG,
+     TP = the sell-side liquidity below (next untouched swing low, at least MIN_RR).
+     A candle CLOSE past the entry -> "EXECUTED", then tracked to "TP HIT" / "SL HIT".
+Telegram gets only these trade messages (v2, 20 Dec, Sam's ask). Cancels are log-only.
 Every switch below can be changed in lsfvg.yml (env) without touching the code.
 Run modes:
   python lsfvg.py                    live loop (GitHub Actions), RUN_MINUTES long
@@ -27,8 +29,10 @@ MSS_LEN = int(E("MSS_LEN", 2))               # smaller swings used for the struc
 LIQ_LOOK = int(E("LIQ_LOOK", 96))            # how far back (candles) a swing high/low counts as liquidity (96 = 2 days)
 SHIFT_BARS = int(E("SHIFT_BARS", 12))        # candles after the sweep allowed for the shift (12 = 6 hours)
 FVG_MIN_PCT = float(E("FVG_MIN_PCT", 0.05))  # smallest FVG, % of price (BTC ~45 pts, gold ~$2)
-RETEST_BARS = int(E("RETEST_BARS", 12))      # candles to wait for price to come back into the FVG
-ENTRY_AT = E("ENTRY_AT", "edge")             # "edge" = first touch of the FVG, "mid" = middle of the FVG
+RETEST_BARS = int(E("RETEST_BARS", 12))      # candles to wait for the sell/buy candle at the FVG
+FVG_CLOSE_CANCEL = E("FVG_CLOSE_CANCEL", "0") == "1"  # 1 = drop the setup when a candle closes through the FVG
+EXPIRY = int(E("EXPIRY", 3))                 # candles for the entry to break after the setup candle
+CROSS_PCT = float(E("CROSS_PCT", 0.05))      # entry counts only when a candle CLOSES this % past it (clean break)
 SL_AT = E("SL_AT", "fvg")                    # "fvg" = above the candle that opened the FVG, "sweep" = above the sweep wick
 SL_BUF_PCT = float(E("SL_BUF_PCT", 0.02))    # extra room beyond the SL level, % of price
 MIN_RR = float(E("MIN_RR", 2.0))             # liquidity target must give at least this much reward:risk
@@ -118,7 +122,7 @@ class Engine:
 
     def __init__(self, sym, cfg=None):
         self.sym = sym
-        c = dict(ENTRY_AT=ENTRY_AT, SL_AT=SL_AT, MIN_RR=MIN_RR)
+        c = dict(SL_AT=SL_AT, MIN_RR=MIN_RR)
         c.update(cfg or {})
         self.cfg = c
         self.R = []
@@ -236,71 +240,89 @@ class Engine:
         return entry + RR_FALLBACK * risk, None
 
     def _make_setup(self, cd, fv, i):
+        """Sweep + shift + FVG found: 'setup forming' heads-up. Entry comes later, on a sell (buy) candle at the FVG."""
         R, sym = self.R, self.sym
         m, bot, top, _ = fv
-        sh = cd["side"] == "SHORT"
-        mid = (bot + top) / 2
-        px = R[i][4]
-        buf = px * SL_BUF_PCT / 100
-        if sh:
-            entry = bot if self.cfg["ENTRY_AT"] == "edge" else mid
-            sl = (cd["ext"] if self.cfg["SL_AT"] == "sweep" else max(R[m - 1][2], top)) + buf
-        else:
-            entry = top if self.cfg["ENTRY_AT"] == "edge" else mid
-            sl = (cd["ext"] if self.cfg["SL_AT"] == "sweep" else min(R[m - 1][3], bot)) - buf
-        risk = abs(entry - sl)
-        if risk <= 0: return
-        tp, tp_i = self._target(cd["side"], entry, risk, i)
-        rr = abs(tp - entry) / risk
         s = dict(sym=sym, side=cd["side"], t=R[i][0], i=i, si=cd["si"], ki=cd["ki"], m=m,
                  level=cd["level"], level_i=cd["level_i"], took=cd["took"], ext=cd["ext"],
-                 mss=cd["mss"], mss_i=cd["mss_i"], fvg=(bot, top), entry=entry, sl=sl, risk=risk,
-                 tp=tp, tp_i=tp_i, rr=rr, r2=entry - 2 * risk if sh else entry + 2 * risk,
-                 r3=entry - 3 * risk if sh else entry + 3 * risk,
-                 state="pending", fill_i=None, end_i=None, hit2=False, result=None, _rows=R)
+                 mss=cd["mss"], mss_i=cd["mss_i"], fvg=(bot, top), state="forming", alert_i=None,
+                 fill_i=None, end_i=None, hit2=False, result=None, _rows=R)
         s["key"] = f"{sym}:{s['side']}:{s['t']}"
-        s["name"] = tname(s)
+        s["hu_name"] = f"{NAMES.get(sym, sym)} {s['side'].title()}"
         self.setups.append(s)
-        self.events.append((R[i][0], s["key"] + ":setup", "SETUP", setup_text(s), s))
+        self.events.append((R[i][0], s["key"] + ":hu", "FORMING", forming_text(s), s))
 
-    # after the alert: retest, then SL / target
+    def _alert_candle(self, s, i):
+        """Check 3: a sell (short) / buy (long) candle that trades into the FVG and closes back out of it."""
+        R, sym = self.R, self.sym
+        t, o, h, l, c = R[i]
+        bot, top = s["fvg"]
+        sh = s["side"] == "SHORT"
+        if sh and not (c < o and h >= bot and c < top): return False
+        if not sh and not (c > o and l <= top and c > bot): return False
+        buf = c * SL_BUF_PCT / 100
+        if sh:
+            entry = l
+            sl = (s["ext"] if self.cfg["SL_AT"] == "sweep" else max(h, top)) + buf
+        else:
+            entry = h
+            sl = (s["ext"] if self.cfg["SL_AT"] == "sweep" else min(l, bot)) - buf
+        risk = abs(entry - sl)
+        if risk <= 0: return False
+        tp, tp_i = self._target(s["side"], entry, risk, i)
+        s.update(entry=entry, sl=sl, risk=risk, tp=tp, tp_i=tp_i, rr=abs(tp - entry) / risk,
+                 r2=entry - 2 * risk if sh else entry + 2 * risk, r3=entry - 3 * risk if sh else entry + 3 * risk,
+                 state="pending", alert_i=i, t=t, i=i)
+        s["name"] = tname(s)
+        self.events.append((t, s["key"] + ":formed", "FORMED", formed_text(s), s))
+        return True
+
     def _track(self, i):
         t, o, h, l, c = self.R[i]
         for s in self.setups:
             if s["state"] in ("cancelled", "void", "sl", "tp") or i <= s["i"]: continue
             sh = s["side"] == "SHORT"
+            bot, top = s["fvg"]
+            if s["state"] == "forming":
+                if (sh and h > s["ext"]) or (not sh and l < s["ext"]):
+                    self._close(s, i, "cancelled", "price went past the sweep wick")
+                elif FVG_CLOSE_CANCEL and ((sh and c > top) or (not sh and c < bot)):
+                    self._close(s, i, "cancelled", "candle closed through the FVG")
+                elif not self._alert_candle(s, i) and i - s["i"] >= RETEST_BARS:
+                    self._close(s, i, "cancelled", f"no sell/buy candle at the FVG within {RETEST_BARS} candles")
+                continue
             if s["state"] == "pending":
-                if (sh and h >= s["entry"]) or (not sh and l <= s["entry"]):
+                if (sh and c > s["sl"]) or (not sh and c < s["sl"]):
+                    self._close(s, i, "void", "closed past the SL before entry"); continue
+                cross = c * CROSS_PCT / 100
+                if (sh and c <= s["entry"] - cross) or (not sh and c >= s["entry"] + cross):
                     s["state"], s["fill_i"] = "active", i
-                    self.events.append((t, s["key"] + ":entry", "ENTRY", entry_text(s, i), s))
+                    self.events.append((t, s["key"] + ":exec", "EXEC", exec_text(s, i), s))
                     if (sh and h >= s["sl"]) or (not sh and l <= s["sl"]):
                         self._close(s, i, "sl")
-                    continue
-                if (sh and l <= s["tp"]) or (not sh and h >= s["tp"]):
-                    self._close(s, i, "cancelled", "price reached the target without coming back to the FVG")
-                elif i - s["i"] >= RETEST_BARS:
-                    self._close(s, i, "cancelled", f"price did not come back to the FVG within {RETEST_BARS} candles")
+                    elif (sh and l <= s["tp"]) or (not sh and h >= s["tp"]):
+                        self._close(s, i, "tp")
+                elif i - s["alert_i"] >= EXPIRY:
+                    self._close(s, i, "cancelled", f"no clean break of the entry within {EXPIRY} candles")
                 continue
-            # active
+            # active: track to SL or target
             if (sh and h >= s["sl"]) or (not sh and l <= s["sl"]):
                 self._close(s, i, "sl"); continue
             if not s["hit2"] and ((sh and l <= s["r2"]) or (not sh and h >= s["r2"])):
                 s["hit2"] = True
-                self.events.append((t, s["key"] + ":r2", "R2", hit_text(s, i, "1:2 reached", s["r2"]), s))
             if (sh and l <= s["tp"]) or (not sh and h >= s["tp"]):
                 self._close(s, i, "tp")
 
     def _close(self, s, i, state, why=""):
         s["state"], s["end_i"] = state, i
-        s["result"] = {"sl": -1.0, "tp": s["rr"]}.get(state)
+        s["result"] = {"sl": -1.0, "tp": s.get("rr")}.get(state)
         t = self.R[i][0]
         if state == "sl":
-            self.events.append((t, s["key"] + ":sl", "SL", hit_text(s, i, "SL hit (-1R)", s["sl"]), s))
+            self.events.append((t, s["key"] + ":sl", "SL", hit_text(s, False), s))
         elif state == "tp":
-            self.events.append((t, s["key"] + ":tp", "TP", hit_text(s, i, f"TARGET hit (+{s['rr']:.1f}R)", s["tp"]), s))
+            self.events.append((t, s["key"] + ":tp", "TP", hit_text(s, True), s))
         else:
-            s["why"] = why
-            self.events.append((t, s["key"] + ":cancel", "CANCEL", cancel_text(s, i, why), s))
+            s["why"] = why                     # cancels are not sent (log only)
 
 
 def run_engine(sym, rows, forming=True, cfg=None):
@@ -312,56 +334,37 @@ def run_engine(sym, rows, forming=True, cfg=None):
     return e
 
 
-# ---------------------------------------------------------------- alert texts
-HEAD = "⚡ <b>LIQUIDITY SWEEP WITH FAIR VALUE GAP setup formed – trade as per this setup</b>"
+# ---------------------------------------------------------------- alert texts (short, trade-only)
+def _F(s): return lambda x: fmt(x, s["sym"])
 
 
-def head(s):
-    dot = "🔴" if s["side"] == "SHORT" else "🟢"
-    return f"{dot} <b>{s['name']}</b>\n🪙 {LONGNAMES.get(s['sym'], s['sym'])}, Binance"
+def forming_text(s):
+    sh = s["side"] == "SHORT"
+    return (f"⏳ <b>Liquidity Sweep + FVG setup forming: {NAMES.get(s['sym'], s['sym'])} {'SELL' if sh else 'BUY'}</b>\n"
+            f"{short_when(s['t'])} (30m)\n"
+            f"Wait for a {'sell' if sh else 'buy'} candle at the FVG. No trade yet.")
 
 
-def setup_text(s):
-    sym, sh, F = s["sym"], s["side"] == "SHORT", lambda x: fmt(x, s["sym"])
-    d, tm = day_time(s["t"])
-    bot, top = s["fvg"]
-    liq = "buy-side liquidity (swing high)" if sh else "sell-side liquidity (swing low)"
-    took = f" ({s['took']} swing {'highs' if sh else 'lows'} taken)" if s["took"] > 1 else ""
-    tgt = (f"{'sell' if sh else 'buy'}-side liquidity (untouched swing {'low' if sh else 'high'})"
-           if s["tp_i"] is not None else f"no untouched liquidity at 1:{MIN_RR:g}+, so 1:{RR_FALLBACK:g}")
-    edge = "lower edge" if sh else "upper edge"
-    ent = f"FVG {edge}" if ENTRY_AT == "edge" else "middle of the FVG"
-    return (f"{HEAD}\n\n{head(s)}\n📅 Date: <b>{d}</b>\n🕐 Candle: <b>{tm}</b>\n\n"
-            f"✅ <b>1. Sweep:</b> wick to {F(s['ext'])} took the {liq} at {F(s['level'])}{took}, candle closed back {'below' if sh else 'above'} it\n"
-            f"✅ <b>2. Shift:</b> a candle closed {'below' if sh else 'above'} the last swing {'low' if sh else 'high'} {F(s['mss'])}\n"
-            f"✅ <b>3. FVG:</b> <b>{F(bot)} - {F(top)}</b>. Now wait for price to come back into it\n\n"
-            f"🎯 <b>Plan: {'SELL' if sh else 'BUY'} when price returns to the FVG</b>\n"
-            f"      ▶️ Entry: <b>{F(s['entry'])}</b> ({ent})\n"
-            f"      🛑 SL: <b>{F(s['sl'])}</b> (just {'above' if sh else 'below'} the {'FVG' if SL_AT == 'fvg' else 'sweep wick'})\n"
-            f"      🏁 Target: <b>{F(s['tp'])}</b> = 1:{s['rr']:.1f}, {tgt}\n"
-            f"      ➖ 1:2 {F(s['r2'])}   ·   1:3 {F(s['r3'])}\n"
-            f"      ⏳ Cancelled if price doesn't come back within {RETEST_BARS} candles ({RETEST_BARS // 2} hours)\n\n"
-            f"❓ <b>Is this a valid setup?</b>\nReply <code>valid {s['name']}</code> or <code>not valid {s['name']}</code> + why\n\n"
-            f"<i>Alert only. No trade is placed.</i>")
+def formed_text(s):
+    sh, F = s["side"] == "SHORT", _F(s)
+    return (f"{'🔴' if sh else '🟢'} <b>Liquidity Sweep + FVG setup FORMED: {NAMES.get(s['sym'], s['sym'])} {'SELL' if sh else 'BUY'}</b>\n"
+            f"{s['name']}\n\n"
+            f"{'Sell below' if sh else 'Buy above'}: <b>{F(s['entry'])}</b>\n"
+            f"SL: <b>{F(s['sl'])}</b>\n"
+            f"TP: <b>{F(s['tp'])}</b> (1:{s['rr']:.1f})\n\n"
+            f"Reply valid / not valid")
 
 
-def entry_text(s, i):
-    sh, F = s["side"] == "SHORT", lambda x: fmt(x, s["sym"])
-    return (f"🔔 <b>LSFVG ENTRY: price is back in the FVG</b>\n\n{head(s)}\n"
-            f"🕐 {short_when(s['_rows'][i][0]) if '_rows' in s else ''}\n\n"
-            f"{'SELL' if sh else 'BUY'} at <b>{F(s['entry'])}</b>\n🛑 SL {F(s['sl'])}\n🏁 Target {F(s['tp'])} (1:{s['rr']:.1f})\n\n"
-            f"Reply <code>took {s['name']}</code> or <code>skipped {s['name']}</code>\n\n<i>Alert only. No trade is placed.</i>")
+def exec_text(s, i):
+    sh, F = s["side"] == "SHORT", _F(s)
+    return (f"✅ <b>EXECUTED: {NAMES.get(s['sym'], s['sym'])} {'SELL' if sh else 'BUY'}</b> ({s['name']})\n"
+            f"Entry {F(s['entry'])} · SL {F(s['sl'])} · TP {F(s['tp'])}\nTracking it now.")
 
 
-def hit_text(s, i, what, price):
-    return (f"{'✅' if 'SL' not in what else '❌'} <b>LSFVG {what}</b>\n\n{head(s)}\n"
-            f"🕐 {short_when(s['_rows'][i][0]) if '_rows' in s else ''}\n💰 Level {fmt(price, s['sym'])}\n\n"
-            f"<i>Alert only. No trade is placed.</i>")
-
-
-def cancel_text(s, i, why):
-    return (f"⚪ <b>LSFVG setup cancelled, not a trade</b>\n\n{head(s)}\n"
-            f"🕐 {short_when(s['_rows'][i][0]) if '_rows' in s else ''}\nWhy: {why}\n\n<i>Alert only.</i>")
+def hit_text(s, win):
+    sh = s["side"] == "SHORT"
+    return (f"{'🏁' if win else '❌'} <b>{'TP HIT' if win else 'SL HIT'}: {NAMES.get(s['sym'], s['sym'])} {'SELL' if sh else 'BUY'}</b>"
+            f" ({s['name']})\n{'+%.1fR' % s['rr'] if win else '-1R'}")
 
 
 # ---------------------------------------------------------------- chart
@@ -411,12 +414,12 @@ def chart_png(s, rows, at_i=None, after=6, source=""):
         ax.text(xr - 9.5, (bot + top) / 2, "3. FVG", color=cyan, fontsize=9, fontweight="bold", va="center", zorder=8)
         # plan lines
         xa = X(s["i"])
-        for name, p, col in (("Entry", s["entry"], "#1e90ff"), ("SL", s["sl"], dn),
-                             (f"Target 1:{s['rr']:.1f}", s["tp"], up), ("1:2", s["r2"], "#3d7a5f")):
-            ax.hlines(p, xa, xr - 7, color=col, lw=1.3 if name != "1:2" else 0.9, ls="-" if name != "1:2" else ":", zorder=6)
+        plan = (("Entry", s["entry"], "#1e90ff"), ("SL", s["sl"], dn), (f"TP 1:{s['rr']:.1f}", s["tp"], up)) if "entry" in s else ()
+        for name, p, col in plan:
+            ax.hlines(p, xa, xr - 7, color=col, lw=1.3, ls="-", zorder=6)
             ax.text(xr - 6.6, p, f"{name}  {F(p)}", color=col, fontsize=8.5, va="center", fontweight="bold")
             ys.append(p)
-        if s.get("tp_i") is not None and s["tp_i"] >= start:
+        if s.get("tp_i") is not None and s["tp_i"] >= start and "entry" in s:
             ax.hlines(s["tp"], X(s["tp_i"]), xa, color=up, lw=0.9, ls="--", zorder=5)
         if at_i is not None and at_i != s["i"]:
             ax.axvline(X(at_i), color="#848e9c", lw=0.8, ls="--", zorder=1)
@@ -431,7 +434,7 @@ def chart_png(s, rows, at_i=None, after=6, source=""):
         ax.tick_params(colors=txt, labelsize=8)
         for sp in ax.spines.values(): sp.set_color(grid)
         ax.grid(color=grid, lw=0.5)
-        ax.set_title(f"{sym}.P 30m  ·  {s['side']}  ·  Liquidity sweep + FVG  ·  {s['name']}",
+        ax.set_title(f"{sym}.P 30m  ·  {s['side']}  ·  Liquidity sweep + FVG  ·  {s.get('name', short_when(s['t']))}",
                      color="#eaecef", fontsize=11, loc="left")
         fig.text(0.01, 0.01, f"{source} candles · times in IST · drawn by your LSFVG study", color="#5e6673", fontsize=8)
         fig.tight_layout(rect=(0, 0.02, 1, 1))
@@ -488,6 +491,7 @@ def save_state(st):
 
 # ---------------------------------------------------------------- backtest
 def stats(setups):
+    setups = [s for s in setups if "entry" in s]
     trig = [s for s in setups if s["fill_i"] is not None]
     done = [s for s in trig if s["result"] is not None]
     wins = [s for s in done if s["result"] > 0]
@@ -511,15 +515,20 @@ def summary_text(per, days):
                      f"{st['wins']} hit target, {st['losses']} hit SL, {st['open']} still open, "
                      f"net <b>{st['net']:+.1f}R</b>")
     return (f"📊 <b>LSFVG backtest, last {days} days (30m)</b>\n\n" + "\n".join(lines) +
-            f"\n\nRules used: entry at FVG {ENTRY_AT}, SL above the {SL_AT.upper() if SL_AT == 'fvg' else 'sweep'}, "
+            f"\n\nRules used: entry on a sell/buy candle at the FVG, SL above the {SL_AT.upper() if SL_AT == 'fvg' else 'sweep'}, "
             f"target = liquidity at 1:{MIN_RR:g} or more (else 1:{RR_FALLBACK:g}), wait {RETEST_BARS} candles for the retest.")
 
 
 def print_setups(e, src):
     for s in e.setups:
         R = e.R
-        out = {"cancelled": "cancelled: " + s.get("why", ""), "void": "void", "sl": "SL -1R",
-               "tp": f"TARGET +{s['rr']:.2f}R", "pending": "waiting", "active": "open"}[s["state"]]
+        out = {"cancelled": "cancelled: " + s.get("why", ""), "void": "void: " + s.get("why", ""), "sl": "SL -1R",
+               "tp": f"TARGET +{s.get('rr', 0):.2f}R", "pending": "formed, waiting for entry", "active": "executed, open",
+               "forming": "forming, waiting for the sell/buy candle"}[s["state"]]
+        if "entry" not in s:
+            print(f"{short_when(s['t']):<20} {s['sym']} {s['side']:<5} sweep {fmt(s['ext'], s['sym'])} liq {fmt(s['level'], s['sym'])} "
+                  f"FVG {fmt(s['fvg'][0], s['sym'])}-{fmt(s['fvg'][1], s['sym'])} -> {out}")
+            continue
         print(f"{s['name']:<34} sweep {fmt(s['ext'], s['sym'])} liq {fmt(s['level'], s['sym'])} "
               f"shift<{fmt(s['mss'], s['sym'])} FVG {fmt(s['fvg'][0], s['sym'])}-{fmt(s['fvg'][1], s['sym'])} "
               f"entry {fmt(s['entry'], s['sym'])} SL {fmt(s['sl'], s['sym'])} TP {fmt(s['tp'], s['sym'])} "
@@ -532,6 +541,7 @@ def write_csv(e, path):
         fh.write("name,side,setup_time_ist,sweep,liquidity,shift,fvg_low,fvg_high,entry,sl,target,rr,state,result_r,hit_1to2,filled_ist,closed_ist\n")
         for s in e.setups:
             R = e.R
+            if "entry" not in s: continue
             fh.write(",".join(str(x) for x in [s["name"].replace(",", ""), s["side"], short_when(s["t"]).replace(",", ""),
                      s["ext"], s["level"], s["mss"], s["fvg"][0], s["fvg"][1], round(s["entry"], 2), round(s["sl"], 2),
                      round(s["tp"], 2), round(s["rr"], 2), s["state"], s["result"] if s["result"] is not None else "",
@@ -556,7 +566,7 @@ def backtest_live(days=30, send_tg=False):
         print_setups(e, src)
         print("stats:", stats(e.setups), "| sweeps with shift but no FVG:", e.nofvg)
         write_csv(e, f"out/{sym}_setups.csv")
-        for name, cfg in (("entry mid", {"ENTRY_AT": "mid"}), ("SL above sweep", {"SL_AT": "sweep"}),
+        for name, cfg in (("SL above sweep", {"SL_AT": "sweep"}),
                           ("min RR 1.5", {"MIN_RR": 1.5}), ("min RR 3", {"MIN_RR": 3.0})):
             e2 = bt_lines(sym, rows, cfg)
             e2.setups = [s for s in e2.setups if s["t"] >= cutoff]
@@ -576,7 +586,7 @@ def backtest_file(path, sym):
     e = bt_lines(sym, rows)
     print_setups(e, path)
     print("stats:", stats(e.setups), "| no FVG:", e.nofvg)
-    for name, cfg in (("entry mid", {"ENTRY_AT": "mid"}), ("SL above sweep", {"SL_AT": "sweep"}),
+    for name, cfg in (("SL above sweep", {"SL_AT": "sweep"}),
                       ("min RR 1.5", {"MIN_RR": 1.5}), ("min RR 3", {"MIN_RR": 3.0})):
         print(f"variant {name}:", stats(bt_lines(sym, rows, cfg).setups))
     return e
@@ -584,30 +594,8 @@ def backtest_file(path, sym):
 
 # ---------------------------------------------------------------- live
 def test_run():
-    per = backtest_live(30)
-    d, tm = day_time(time.time() * 1000)
-    lines = []
-    for sym, (src, e) in per.items():
-        lines.append(f"🪙 {LONGNAMES.get(sym, sym)}: price <b>{fmt(e.R[-1][4], sym)}</b> ({src})")
-    send(f"✅ <b>LIQUIDITY SWEEP WITH FAIR VALUE GAP study is now watching</b>\n\n📅 {d}\n🕐 {tm}\n\n"
-         + "\n".join(lines) +
-         "\n\nThis is a separate study from your 38% bot. Every alert from it starts with "
-         "\"LIQUIDITY SWEEP WITH FAIR VALUE GAP setup formed\".\n\n"
-         "<b>The 3 checks</b>\n1. Sweep: wick takes a swing high/low and the candle closes back\n"
-         "2. Shift: a candle closes past the last swing low/high\n3. FVG: wait for price to come back into the gap, then enter\n\n"
-         f"<b>Starting settings (tell Claude to change any)</b>\n"
-         f"• Swing = highest/lowest of {SWING_LEN} candles each side, liquidity counted for {LIQ_LOOK // 2} hours\n"
-         f"• Shift must come within {SHIFT_BARS} candles of the sweep\n"
-         f"• FVG at least {FVG_MIN_PCT:g}% of price\n"
-         f"• Entry at the FVG {'edge (first touch)' if ENTRY_AT == 'edge' else 'middle'}, SL just {'above/below the FVG' if SL_AT == 'fvg' else 'past the sweep wick'}\n"
-         f"• Target = next untouched liquidity at 1:{MIN_RR:g} or more, else 1:{RR_FALLBACK:g}\n"
-         f"• Wait {RETEST_BARS} candles for the retest, then cancel")
-    send(summary_text(per, 30))
-    for sym, (src, e) in per.items():                 # latest example per symbol
-        if e.setups:
-            s = e.setups[-1]
-            send(f"📌 <b>Latest {NAMES.get(sym, sym)} example from the backtest</b>\n\n" + setup_text(s),
-                 chart_png(s, e.R, s["end_i"] if s["end_i"] is not None else None, after=14, source=src))
+    """Log only (v2): Sam wants nothing but trade messages on Telegram."""
+    backtest_live(int(E("BT_DAYS", 30)))
 
 
 def live():
@@ -616,7 +604,7 @@ def live():
     first = True
     while True:
         now = time.time() * 1000
-        since = max(st["since"] or 0, now - 90 * 60000)     # never send stale alerts
+        since = max(st["since"] or 0, now - 40 * 60000)     # never send stale alerts
         sent = set(st["sent"])
         for sym in SYMBOLS:
             try:
@@ -625,12 +613,12 @@ def live():
                 for s in e.setups: s["_rows"] = e.R
                 for ts, key, kind, text, s in e.events:
                     if key in sent or ts + BAR < since: continue
-                    at = None if kind == "SETUP" else max(k for k, r in enumerate(e.R) if r[0] <= ts)
-                    send(text, chart_png(s, e.R, at, source=src))
+                    png = chart_png(s, e.R, None, after=2, source=src) if kind in ("FORMING", "FORMED") else None
+                    send(text, png)
                     print(short_when(ts), sym, kind, key); sent.add(key); st["sent"].append(key)
                 if first:
                     print(f"{sym}: {src}, price {fmt(rows[-1][4], sym)}, {len(rows)} candles, "
-                          f"open setups: {[s['name'] for s in e.setups if s['state'] in ('pending', 'active')]}")
+                          f"open setups: {[s['name'] for s in e.setups if s['state'] in ('forming', 'pending', 'active')]}")
             except Exception as ex:
                 print("error:", sym, ex)
         first = False
