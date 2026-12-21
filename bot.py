@@ -44,7 +44,10 @@ SW_MIN_BARS = int(os.getenv("SW_MIN_BARS", 8))          # pullback candles incl.
 SW_LAST_SHARE = float(os.getenv("SW_LAST_SHARE", 50)) / 100   # last 3 candles make at least this share of the pullback move
 SHADOW_LOG = os.getenv("SHADOW_LOG", "1") == "1"     # other not-clean setups: tracked silently in shadow_log.csv, no Telegram alert (Sam, 22 Dec)
 SHADOW_FILE = os.getenv("SHADOW_FILE", "shadow_log.csv")
-ORDER_LINE = os.getenv("ORDER_LINE", "1") == "1"   # Sam, 22 Dec: values to type into a Binance stop order (text only)
+ORDER_LINE = os.getenv("ORDER_LINE", "1") == "1"
+EXIT_BE = os.getenv("EXIT_BE", "1") == "1"         # Sam, 22 Dec: aim for 1:5; at 1:3 move the stop to +1R
+BE_AT = float(os.getenv("BE_AT", 3))                 # R reached that moves the stop
+BE_TO = float(os.getenv("BE_TO", 1))                 # where the stop goes, in R   # Sam, 22 Dec: values to type into a Binance stop order (text only)
 FC_PROB = os.getenv("FC_PROB", "1") == "1"   # show measured false-cross / failed-entry odds in alerts (Sam, 22 Dec)
 CLEAN_RETRACE = os.getenv("CLEAN_RETRACE", "1") == "1"   # pullback must be clean: solid bodies, no wicky chop (Sam, 16 Dec, S161530)
 RQ_BODY = float(os.getenv("RQ_BODY", 35)) / 100   # pullback candles: average body at least this share of the candle
@@ -340,7 +343,8 @@ class Engine:
                                f"{self._sh(s, '✅ <b>ENTRY CONFIRMED</b>')}\n\n{when(t + self.bar_ms, 'Candle closed')}\n\n"
                                f"The candle closed at <b>{f(c)}</b>, cleanly {word} the entry {f(s['entry'])}.\n"
                                f"<b>▶️ Your call: enter manually if you like it.</b>\n\n"
-                               f"🛑 Stop loss: {f(s['sl'])}\n🎯 Target 1:4: {f(s['tp'][0])}\n🏆 Target 1:5: {f(s['tp'][1])}"
+                               f"🛑 Stop loss: {f(s['sl'])}\n🎯 Target 1:4: {f(s['tp'][0])}\n🏆 Target 1:5: {f(s['tp'][1])}\n"
+                               f"{be_line(s)}".rstrip("\n") +
                                f"{fc_entry(s, c)}",
                                s["ctx"])
                 elif closed:
@@ -363,10 +367,19 @@ class Engine:
                 else:
                     continue
             if s["state"] == "active":
-                if s["side"] == "LONG":
-                    sl_hit, tp_hit = l <= s["sl"], [h >= x for x in s["tp"]]
-                else:
-                    sl_hit, tp_hit = h >= s["sl"], [l <= x for x in s["tp"]]
+                long_ = s["side"] == "LONG"
+                d = abs(s["entry"] - s["sl"])
+                stop = s.get("stop", s["sl"])
+                best = ((h - s["entry"]) if long_ else (s["entry"] - l)) / d if d else 0
+                sl_hit = (l <= stop) if long_ else (h >= stop)
+                tp_hit = [h >= x for x in s["tp"]] if long_ else [l <= x for x in s["tp"]]
+                if sl_hit and s.get("moved"):
+                    s["state"] = "be1"; s["done"] = True
+                    self._emit(t, f"BE:{s['id']}", "BE",
+                               f"{self._sh(s, '🔒 <b>CLOSED AT +1R</b>')}\n\n{when(t)}\n\n"
+                               f"Price came back to the moved stop <b>{f(stop)}</b> after reaching 1:{BE_AT:g}. "
+                               f"Trade closed at <b>+{BE_TO:g}R</b>.", s["ctx"])
+                    continue
                 if sl_hit and not s["tp4"]:
                     s["state"] = "sl"; s["done"] = True
                     self._emit(t, f"SL:{s['id']}", "SL",
@@ -376,16 +389,26 @@ class Engine:
                 if tp_hit[0] and not s["tp4"]:
                     s["tp4"] = True
                     self._emit(t, f"TP4:{s['id']}", "TP4",
-                               f"{self._sh(s, '🎯 <b>TARGET 1:4 HIT</b>')}\n\n{when(t)}\n\n"
-                               f"1:4 target <b>{f(s['tp'][0])}</b> reached (+4R).\n"
-                               f"Still running for 1:5 at {f(s['tp'][1])}.", s["ctx"])
+                               f"{self._sh(s, '🎯 <b>1:4 REACHED</b>')}\n\n{when(t)}\n\n"
+                               f"Price reached 1:4 at <b>{f(s['tp'][0])}</b>.\n"
+                               f"Still running for 1:5 at {f(s['tp'][1])}"
+                               + (f", with the stop at +{BE_TO:g}R ({f(be_levels(s)[1])})." if EXIT_BE else "."),
+                               s["ctx"])
                 if tp_hit[1]:
                     s["state"] = "tp5"; s["done"] = True
                     self._emit(t, f"TP5:{s['id']}", "TP5",
                                f"{self._sh(s, '🏆 <b>TARGET 1:5 HIT</b>')}\n\n{when(t)}\n\n"
                                f"1:5 target <b>{f(s['tp'][1])}</b> reached (+5R).", s["ctx"])
-                elif s["tp4"] and sl_hit:
-                    s["state"] = "tp4"; s["done"] = True   # back to SL after 1:4: count as 1:4 booked
+                elif not EXIT_BE and s["tp4"] and sl_hit:
+                    s["state"] = "tp4"; s["done"] = True   # old rule: back to SL after 1:4 counted as 1:4 booked
+                elif EXIT_BE and not s.get("moved") and best >= BE_AT:
+                    lvl, ns = be_levels(s)
+                    s["moved"] = True; s["stop"] = ns      # applies from the next candle
+                    self._emit(t, f"MOVE:{s['id']}", "MOVE",
+                               f"{self._sh(s, '🔒 <b>MOVE YOUR STOP TO +1R NOW</b>')}\n\n{when(t)}\n\n"
+                               f"Price reached 1:{BE_AT:g} at <b>{f(lvl)}</b>.\n"
+                               f"▶️ Move your stop loss to <b>{f(ns)}</b> (+{BE_TO:g}R). Target stays 1:5 at {f(s['tp'][1])}.\n"
+                               f"<i>Alert only. No order is changed.</i>", s["ctx"])
         if not closed:
             return
 
@@ -528,15 +551,30 @@ def sharp_end(e, L, i, h, l, rq):
     return tot > 0 and fin / tot >= SW_LAST_SHARE
 
 
+def be_levels(s):
+    """(price at 1:BE_AT, stop at +BE_TO R)."""
+    d = s["entry"] - s["sl"]      # positive for longs, negative for shorts
+    return s["entry"] + BE_AT * d, s["entry"] + BE_TO * d
+
+
+def be_line(s):
+    if not EXIT_BE: return ""
+    lvl, ns = be_levels(s)
+    return f"🔒 At 1:{BE_AT:g} ({f(lvl)}): move the stop to +{BE_TO:g}R ({f(ns)}), aim for 1:5\n"
+
+
 def order_line(s):
     """Order-ready values for a Binance USD-M BTCUSDT stop order. Text only: the bot places no order."""
     if not ORDER_LINE: return ""
     side = "Buy / Long" if s["side"] == "LONG" else "Sell / Short"
     return (f"📲 <b>Binance order (USDⓈ-M BTCUSDT, if you want it waiting):</b>\n"
             f"{side} · Stop Market · Trigger <code>{s['entry']:.1f}</code> (Last price)\n"
-            f"TP <code>{s['tp'][0]:.1f}</code> (1:4) · SL <code>{s['sl']:.1f}</code> · size: your choice\n"
-            f"It fills on a touch, not a candle close, so a false cross can trigger it. "
-            f"Cancel it if 3 candles pass with no entry.\n\n")
+            + (f"TP <code>{s['tp'][1]:.1f}</code> (1:5) · SL <code>{s['sl']:.1f}</code> · size: your choice\n"
+               f"At 1:{BE_AT:g} move the SL to <code>{be_levels(s)[1]:.1f}</code> (+{BE_TO:g}R); the bot tells you when.\n"
+               if EXIT_BE else
+               f"TP <code>{s['tp'][0]:.1f}</code> (1:4) · SL <code>{s['sl']:.1f}</code> · size: your choice\n")
+            + "It fills on a touch, not a candle close, so a false cross can trigger it. "
+            "Cancel it if 3 candles pass with no entry.\n\n")
 
 
 def sideways_line(s):
@@ -547,14 +585,16 @@ def sideways_line(s):
 SHADOW_COLS = ["Name", "Timeframe", "Side", "Hammer time (IST)", "Entry", "Stop loss", "Target 1:4", "Target 1:5",
                "Swing from", "Swing to", "Pullback bodies", "Pullback straight", "Status", "Result (R)", "Source", "Updated (IST)"]
 SHADOW_WORDS = {"pending": "waiting for entry", "active": "triggered, running", "cancelled": "cancelled, no trade",
-                "void": "void, no trade", "sl": "stop loss hit", "tp4": "1:4 hit, then back to stop", "tp5": "1:5 hit"}
+                "void": "void, no trade", "sl": "stop loss hit", "tp4": "1:4 hit, then back to stop", "tp5": "1:5 hit",
+                "be1": "closed at +1R (stop moved at 1:3)"}
 
 
 def shadow_row(s, tf, src):
     st = s["state"]
     word = SHADOW_WORDS.get(st, st)
-    if st == "active" and s.get("tp4"): word = "1:4 hit, running for 1:5"
-    res = 5 if st == "tp5" else 4 if (st == "tp4" or s.get("tp4")) else -1 if st == "sl" else 0 if st in ("cancelled", "void") else ""
+    if st == "active" and s.get("moved"): word = "running for 1:5, stop at +1R"
+    if st == "active" and s.get("tp4"): word = "1:4 reached, running for 1:5" + (", stop at +1R" if s.get("moved") else "")
+    res = {"tp5": 5, "be1": BE_TO, "tp4": 4, "sl": -1, "cancelled": 0, "void": 0}.get(st, "")
     g = time.gmtime(s["t"] / 1000 + 19800)
     return [s.get("title") or s["code"], "30m" if tf == "30m" else "1H", s["side"].title(),
             time.strftime("%d %b %Y %I:%M %p", g), round(s["entry"]), round(s["sl"]), round(s["tp"][0]), round(s["tp"][1]),
@@ -658,6 +698,7 @@ def setup_text(s, top=None):
             f"🛑 Stop loss: {f(s['sl'])}\n"
             f"🎯 Target 1:4: {f(s['tp'][0])}\n"
             f"🏆 Target 1:5: {f(s['tp'][1])}\n"
+            f"{be_line(s)}"
             f"⏳ Entry counts only on a candle close past it, within 3 candles\n\n"
             f"{order_line(s)}"
             f"📐 Swing ({s['name']}): {f(s['A'])} → {f(s['B'])}\n"
@@ -834,7 +875,8 @@ def save_state(st):
 
 
 STATE_WORDS = {"pending": "waiting for entry", "active": "triggered, running", "cancelled": "cancelled (no entry in 3 candles)",
-               "void": "void (closed past hammer low/high before entry)", "sl": "SL hit (-1R)", "tp4": "1:4 hit (+4R)", "tp5": "1:5 hit (+5R)"}
+               "void": "void (closed past hammer low/high before entry)", "sl": "SL hit (-1R)", "tp4": "1:4 hit (+4R)", "tp5": "1:5 hit (+5R)",
+               "be1": "closed at +1R (stop moved at 1:3)"}
 
 
 def recap(rows30, source, hours=24):
@@ -853,7 +895,7 @@ def recap(rows30, source, hours=24):
          + (f"{len(items)} setup(s) follow, each with its chart." if items else "No setups in this time."))
     for s in items:
         st = STATE_WORDS.get(s["state"], s["state"])
-        if s["state"] == "active" and s["tp4"]: st = "1:4 hit, running for 1:5"
+        if s["state"] == "active" and s.get("moved"): st = "running for 1:5, stop at +1R"
         text = setup_text(s).replace("<i>Alert only. No trade is placed.</i>", f"📊 <b>Now: {st}</b>")
         send(text, chart_png(s["ctx"], rows30, s["t"], after=12, source=source))
 

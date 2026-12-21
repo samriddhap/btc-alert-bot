@@ -26,6 +26,23 @@ Newest first. Each entry says what changed and how to undo it.
   Both together: roll back bot.py to 46ecd4e and alerts.yml to the version before this change.
 - Only the order line ("roll back the order line"): set ORDER_LINE to 0 in alerts.yml (env) and restart the run,
   or roll back bot.py to 129b202.
+- Only the exit rule ("roll back the exit rule"): set EXIT_BE to 0 in alerts.yml (env) and restart the run,
+  or roll back bot.py to f1f4780.
+
+## 22 Dec 2026, 2:10 AM IST: exit rule, stop to +1R at 1:3 ("roll back the exit rule")
+Sam chose (22 Dec, twice) the exit rule from the exit study: aim for 1:5, and once price reaches 1:3 move
+the stop to +1R. Before this the bot counted a trade that reached 1:4 and came back to the stop as "booked at 1:4".
+- New alert "MOVE YOUR STOP TO +1R NOW" when price reaches 1:3 (text only, no order is changed). From the next
+  candle the bot tracks the stop at +1R; if price comes back to it the trade closes at +1R ("CLOSED AT +1R").
+- The 1:4 message now says "1:4 REACHED, still running for 1:5 with the stop at +1R". 1:5 = +5R, stop = -1R.
+- Setup and entry alerts show the 1:3 level and the +1R stop; the Binance order line now uses TP = 1:5 and says
+  to move the SL at 1:3.
+- Same-candle rule: the stop is checked before the target, and a moved stop counts from the next candle.
+- Exit study, 45 triggered trades 11 Oct - 21 Dec (from the candle after the entry close): book all at 1:4 +55R,
+  hold for 1:5 +57R, half and half +59R, stop to +1R at 1:4 +63R, stop to cost at 1:3 +63R, stop to +1R at 1:3 +69R
+  (23 wins, worst losing run 4, no 1:5 winner cut short). The bot's own replay with this rule: 44 closed trades,
+  22 wins (16 at 1:5, 6 at +1R), +64R, 1 still open.
+- Switches: EXIT_BE (on), BE_AT (3), BE_TO (1). Undo: EXIT_BE=0 or roll back bot.py to f1f4780.
 
 ## 22 Dec 2026, 1:55 AM IST: order line in setup alerts ("roll back the order line")
 Sam asked (22 Dec) for an order-ready line in each setup alert, so he can leave a Binance order waiting when
