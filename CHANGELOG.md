@@ -18,6 +18,23 @@ Newest first. Each entry says what changed and how to undo it.
   alerts.yml (env) and restart the run, or roll back to c75a9c7.
 - Only the trend rule ("roll back the trend rule"): set TREND_RULE to 0 in alerts.yml (env) and restart
   the run, or roll back to 7f09d47.
+- Only the false-cross odds ("roll back the false-cross odds"): set FC_PROB to 0 in alerts.yml (env) and
+  restart the run, or roll back to 9e12ab0.
+
+## 22 Dec 2026, 12:45 AM IST: 46ecd4e false-cross odds ("roll back the false-cross odds")
+Sam asked (22 Dec) how many false crosses the 38% setup has had, what kinds there are, and to see the
+probability in every alert. Measured on the bot's own rules replayed on Binance BTCUSDT 11 Oct - 21 Dec
+(30m + 1H, 79 setups). A false cross = a candle goes past the entry but does not close 0.05% past it.
+- 45 false crosses in all: 38 wick-only (price poked past the entry and closed back) and 7 by a hair (closed
+  past the entry by less than 0.05%). 28 of 79 setups (35%) had one in the first 3 candles.
+- After a false cross: 14 of 28 setups went void, 9 still triggered, and 6 of those 9 hit the stop loss before 1:4.
+- Confirmed entries: 23 of 42 hit the stop loss before 1:4 (55%). With no false cross first, by how far the entry
+  candle closed past the entry: under 0.3R 3 of 7 failed, 0.3-1R 11 of 16 failed, over 1R 3 of 10 failed.
+  Entries after the 3-candle window (which the bot cancels) failed 6 of 8.
+- Alerts now show: the false-cross chance in setup alerts, what happened after past false crosses in
+  false-cross alerts, and the measured failure chance in entry alerts. Rules and levels are unchanged.
+- The numbers are fixed in the code (FC table) and should be refreshed as more trades come in.
+- Undo: FC_PROB=0 or roll back to 9e12ab0.
 
 ## 21 Dec 2026, 9:30 PM IST: 3c8e070 trend rule ("roll back the trend rule")
 Sam asked (21 Dec) to study the profitable trades and improve the 38% setup. Replaying the bot on
