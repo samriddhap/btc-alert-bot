@@ -39,6 +39,7 @@ VOID_ON_CLOSE = os.getenv("VOID_ON_CLOSE", "1") == "1"  # void needs a candle CL
 TREND_RULE = os.getenv("TREND_RULE", "1") == "1"   # skip setups against the trend (Sam, 21 Dec): see trend_check()
 TREND_EMA = int(os.getenv("TREND_EMA", 50))     # trend average: this many candles (EMA of closes), same timeframe
 TREND_LOOK = int(os.getenv("TREND_LOOK", 48))   # lower high / higher low: compared with this many candles before the swing start
+FC_PROB = os.getenv("FC_PROB", "1") == "1"   # show measured false-cross / failed-entry odds in alerts (Sam, 22 Dec)
 CLEAN_RETRACE = os.getenv("CLEAN_RETRACE", "1") == "1"   # pullback must be clean: solid bodies, no wicky chop (Sam, 16 Dec, S161530)
 RQ_BODY = float(os.getenv("RQ_BODY", 35)) / 100   # pullback candles: average body at least this share of the candle
 RQ_EFF = float(os.getenv("RQ_EFF", 25)) / 100     # pullback: net move at least this share of the candles' total size
@@ -328,7 +329,8 @@ class Engine:
                                f"{self._sh(s, '✅ <b>ENTRY CONFIRMED</b>')}\n\n{when(t + self.bar_ms, 'Candle closed')}\n\n"
                                f"The candle closed at <b>{f(c)}</b>, cleanly {word} the entry {f(s['entry'])}.\n"
                                f"<b>▶️ Your call: enter manually if you like it.</b>\n\n"
-                               f"🛑 Stop loss: {f(s['sl'])}\n🎯 Target 1:4: {f(s['tp'][0])}\n🏆 Target 1:5: {f(s['tp'][1])}",
+                               f"🛑 Stop loss: {f(s['sl'])}\n🎯 Target 1:4: {f(s['tp'][0])}\n🏆 Target 1:5: {f(s['tp'][1])}"
+                               f"{fc_entry(s, c)}",
                                s["ctx"])
                 elif closed:
                     if touch:
@@ -337,7 +339,9 @@ class Engine:
                         self._emit(t, f"FAKE:{s['id']}:{t}", "FAKE",
                                    f"{self._sh(s, '⚠️ <b>FALSE CROSS, NOT AN ENTRY</b>')}\n\n{when(t + self.bar_ms, 'Candle closed')}\n\n"
                                    f"Price went {word} the entry {f(s['entry'])} (to {f(ext)}) but the candle "
-                                   f"closed back at {f(c)}.\nStill waiting for a clean close {word} {f(s['entry'])}.", s["ctx"])
+                                   f"closed back at {f(c)}.\nStill waiting for a clean close {word} {f(s['entry'])}."
+                                   f"{fc_after_fake()}", s["ctx"])
+                        s["fakes"] = s.get("fakes", 0) + 1
                     s["age"] += 1
                     if s["age"] >= EXPIRY:
                         s["state"] = "cancelled"; s["done"] = True
@@ -443,6 +447,45 @@ class Engine:
         self.setups = [s for s in self.setups if not s["done"] or s["t"] > t - 50 * self.bar_ms]
 
 
+# Measured on the bot's own rules replayed on Binance BTCUSDT, 11 Oct - 21 Dec 2026 (30m + 1H), Sam 22 Dec.
+# A false cross = a candle goes past the entry but does not close at least 0.05% past it.
+FC = dict(since="11 Oct", setups=79, fake_setups=28, fake_void=14, fake_entered=9, fake_entered_failed=6,
+          entries=42, entries_failed=23,
+          dist=[(0.3, 3, 7), (1.0, 11, 16), (None, 3, 10)])   # close past entry in R: (up to, failed, of) with no false cross first
+
+
+def fc_setup():
+    if not FC_PROB: return ""
+    p = round(FC["fake_setups"] / FC["setups"] * 100)
+    return (f"🎲 False-cross chance: about {p}% ({FC['fake_setups']} of {FC['setups']} setups since {FC['since']} "
+            f"had one in the first 3 candles)\n")
+
+
+def fc_after_fake():
+    if not FC_PROB: return ""
+    return (f"\n\n🎲 After a false cross (since {FC['since']}): {FC['fake_void']} of {FC['fake_setups']} setups went void, "
+            f"{FC['fake_entered']} still triggered, and {FC['fake_entered_failed']} of those {FC['fake_entered']} "
+            f"hit the stop loss before 1:4.")
+
+
+def fc_entry(s, c):
+    if not FC_PROB: return ""
+    if s.get("fakes"):
+        bad, n, why = FC["fake_entered_failed"], FC["fake_entered"], "entries that came after a false cross"
+    else:
+        d = abs(c - s["entry"]) / max(abs(s["entry"] - s["sl"]), 1e-9)
+        lo = 0
+        for top, bad, n in FC["dist"]:
+            if top is None or d < top: break
+            lo = top
+        why = (f"entries whose candle closed {lo:g}-{top:g}R past the entry" if top is not None and lo else
+               f"entries whose candle closed under {top:g}R past the entry" if top is not None else
+               f"entries whose candle closed over {lo:g}R past the entry")
+    p = round(bad / n * 100)
+    return (f"\n\n🎲 Chance this entry fails (stop loss before 1:4): about {p}%. "
+            f"Since {FC['since']}, {bad} of {n} {why} hit the stop first (small sample).")
+
+
 def trend_check(e, L, i, c):
     """Trend rule (Sam, 21 Dec, from his winning vs losing trades). A setup goes with the trend when
     the hammer closes on the trade's side of the moving average (short below, long above), or the
@@ -519,7 +562,8 @@ def setup_text(s, top=None):
             f"✨ Fresh {sw} on the pullback: {'yes' if s.get('fresh', True) else 'no'}\n"
             f"〰️ Chop at the zone before it: {s.get('noise', 0)} candle(s)\n"
             f"🧹 Pullback candles: bodies {s.get('rq', {}).get('body', 1):.0%}, straight {s.get('rq', {}).get('eff', 1):.0%}\n"
-            f"📈 With the trend: {s['tr']['why'] if s.get('tr') else 'not checked'}\n\n"
+            f"📈 With the trend: {s['tr']['why'] if s.get('tr') else 'not checked'}\n"
+            f"{fc_setup()}\n"
             f"❓ <b>Is this a valid setup?</b> Tell Claude <code>valid {tname(s)}</code> or "
             f"<code>not valid {tname(s)}</code> and why (e.g. retracement not visible).\n"
             f"If you trade it: <code>took {tname(s)}</code> / <code>skipped {tname(s)}</code>\n\n"
