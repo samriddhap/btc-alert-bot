@@ -36,6 +36,9 @@ FRESH_REQ = os.getenv("FRESH_REQ", "1") == "1"   # hammer must make a fresh high
 NOISE_MAX = int(os.getenv("NOISE_MAX", 3))         # max earlier pullback candles allowed to trade in the 38% zone
 READABLE_NAMES = os.getenv("READABLE_NAMES", "1") == "1"  # name trades "16 Dec, 5:30 PM, 1H Short" (Sam, 16 Dec)
 VOID_ON_CLOSE = os.getenv("VOID_ON_CLOSE", "1") == "1"  # void needs a candle CLOSE past the hammer low/high, not a wick
+TREND_RULE = os.getenv("TREND_RULE", "1") == "1"   # skip setups against the trend (Sam, 21 Dec): see trend_check()
+TREND_EMA = int(os.getenv("TREND_EMA", 50))     # trend average: this many candles (EMA of closes), same timeframe
+TREND_LOOK = int(os.getenv("TREND_LOOK", 48))   # lower high / higher low: compared with this many candles before the swing start
 CLEAN_RETRACE = os.getenv("CLEAN_RETRACE", "1") == "1"   # pullback must be clean: solid bodies, no wicky chop (Sam, 16 Dec, S161530)
 RQ_BODY = float(os.getenv("RQ_BODY", 35)) / 100   # pullback candles: average body at least this share of the candle
 RQ_EFF = float(os.getenv("RQ_EFF", 25)) / 100     # pullback: net move at least this share of the candles' total size
@@ -150,6 +153,7 @@ class Engine:
         self.skipped = []      # (t, side, fresh, noise) setups dropped by the fresh/chop rule
         self.hu = {}           # leg id -> zone level of last heads-up
         self.events = []
+        self.ema = []          # moving average of closes, for the trend rule
 
     # zigzag on closed bars
     def _zz(self, i):
@@ -259,6 +263,8 @@ class Engine:
         """Feed one candle. closed=False: forming candle, touch events only."""
         if closed:
             self.R.append(bar); i = len(self.R) - 1
+            _k = 2 / (TREND_EMA + 1); _p = self.ema[-1] if self.ema else bar[4]
+            self.ema.append(_p + _k * (bar[4] - _p))
             self._zz(i)
             if CLOSE_SWINGS: self._zzc(i)
             prev_legs = self.legs(i - 1) if i >= 1 else []
@@ -411,6 +417,10 @@ class Engine:
                 self.skipped.append((t, L["side"], fresh, f"{noise}, pullback not clean "
                                      f"(bodies {rq['body']:.0%}, straight {rq['eff']:.0%})"))
                 continue
+            tr = trend_check(self, L, i, c)
+            if TREND_RULE and not tr["ok"]:
+                self.skipped.append((t, L["side"], fresh, f"{noise}, against the trend ({tr['why']})"))
+                continue
             imp_bars, pb_bars = L["b"] - L["a"], i - L["b"]
             imp_move, pb_move = abs(L["B"] - L["A"]), abs(L["B"] - (l if L["side"] == "LONG" else h))
             slow = pb_bars > 0 and (pb_move / pb_bars) <= (imp_move / max(imp_bars, 1))
@@ -426,10 +436,33 @@ class Engine:
             s = dict(id=sid, leg=L["id"], side=L["side"], entry=entry, sl=sl, tp=tp, age=0,
                      state="pending", done=False, tp4=False, label=label, t=t,
                      A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], code=code, title=title,
-                     dot=dot, tag=tag, ctx=ctx, sweep=sweep, slow=slow, name=L["name"], fresh=fresh, noise=noise, rq=rq)
+                     dot=dot, tag=tag, ctx=ctx, sweep=sweep, slow=slow, name=L["name"], fresh=fresh, noise=noise, rq=rq,
+                     tr=tr)
             self.setups.append(s)
             self._emit(t, f"SET:{sid}", "SETUP", setup_text(s), ctx)
         self.setups = [s for s in self.setups if not s["done"] or s["t"] > t - 50 * self.bar_ms]
+
+
+def trend_check(e, L, i, c):
+    """Trend rule (Sam, 21 Dec, from his winning vs losing trades). A setup goes with the trend when
+    the hammer closes on the trade's side of the moving average (short below, long above), or the
+    swing started from a lower high (short) / higher low (long) vs the candles before it."""
+    short = L["side"] == "SHORT"
+    ema = e.ema[i] if i < len(e.ema) else None
+    ema_ok = ema is not None and (c < ema if short else c > ema)
+    prev = e.R[max(0, L["a"] - TREND_LOOK):L["a"]]
+    ref = (max(r[2] for r in prev) if short else min(r[3] for r in prev)) if prev else None
+    st_ok = ref is not None and (L["A"] < ref if short else L["A"] > ref)
+    side = "below" if short else "above"
+    word = "lower high" if short else "higher low"
+    if ema_ok:
+        why = f"yes, close {side} the {TREND_EMA}-candle average {f(ema)}"
+    elif st_ok:
+        why = f"yes, swing starts from a {word} ({f(L['A'])} vs {f(ref)})"
+    else:
+        why = (f"no, close not {side} the {TREND_EMA}-candle average" + (f" {f(ema)}" if ema is not None else "") +
+               f" and the swing start is not a {word}")
+    return dict(ok=ema_ok or st_ok or (ema is None and ref is None), why=why)
 
 
 def retrace_quality(pb, side):
@@ -485,7 +518,8 @@ def setup_text(s, top=None):
             f"🐢 Slow pullback: {'yes' if s['slow'] else 'no'}\n"
             f"✨ Fresh {sw} on the pullback: {'yes' if s.get('fresh', True) else 'no'}\n"
             f"〰️ Chop at the zone before it: {s.get('noise', 0)} candle(s)\n"
-            f"🧹 Pullback candles: bodies {s.get('rq', {}).get('body', 1):.0%}, straight {s.get('rq', {}).get('eff', 1):.0%}\n\n"
+            f"🧹 Pullback candles: bodies {s.get('rq', {}).get('body', 1):.0%}, straight {s.get('rq', {}).get('eff', 1):.0%}\n"
+            f"📈 With the trend: {s['tr']['why'] if s.get('tr') else 'not checked'}\n\n"
             f"❓ <b>Is this a valid setup?</b> Tell Claude <code>valid {tname(s)}</code> or "
             f"<code>not valid {tname(s)}</code> and why (e.g. retracement not visible).\n"
             f"If you trade it: <code>took {tname(s)}</code> / <code>skipped {tname(s)}</code>\n\n"
