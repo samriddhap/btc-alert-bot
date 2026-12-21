@@ -20,6 +20,28 @@ Newest first. Each entry says what changed and how to undo it.
   the run, or roll back to 7f09d47.
 - Only the false-cross odds ("roll back the false-cross odds"): set FC_PROB to 0 in alerts.yml (env) and
   restart the run, or roll back to 9e12ab0.
+- Only the sideways-pullback exception ("roll back the sideways exception"): set SIDEWAYS_OK to 0 in
+  alerts.yml (env) and restart the run.
+- Only the shadow log ("roll back the shadow log"): set SHADOW_LOG to 0 in alerts.yml (env) and restart the run.
+  Both together: roll back bot.py to 46ecd4e and alerts.yml to the version before this change.
+
+## 22 Dec 2026, 1:45 AM IST: sideways-pullback exception + shadow log ("roll back the sideways exception", "roll back the shadow log")
+Sam rated the 19 Dec, 11:00 PM, 30m Long valid, though the clean-retracement rule skipped it (about 9 hours
+sideways, then one sharp drop into the zone; pullback bodies 46%, straight 13%). He chose (22 Dec) option 1
+plus a shadow log.
+- Exception: a setup whose pullback is not clean still alerts when the pullback is long (8+ candles from the
+  swing end to the hammer), mostly sideways (under 25% straight) and the last 3 candles make at least half of
+  the move into the zone. Its alert says "Pullback: long and sideways, then one sharp move into the zone".
+  Switches: SIDEWAYS_OK, SW_MIN_BARS (8), SW_LAST_SHARE (50).
+- Shadow log: every other setup the clean-retracement rule skips is still followed silently (entry, stop,
+  targets) and written to shadow_log.csv. No Telegram message to Sam or the friends' group. The workflow
+  commits the file at the end of each run; the journal's "Shadow trades" tab reads it. It is kept apart from
+  the Summary counts, to review after a few weeks.
+- Replay 11 Oct - 21 Dec (Binance spot to 8 Dec, perpetual after): real alerts 79 -> 87 setups; closed trades
+  42 (19 wins, +68R) -> 45 (20 wins, +71R). The 3 added trades: 19 Dec, 11:00 PM, 30m Long -1R; 2 Nov, 3:30 AM,
+  1H Long -1R; 21 Dec, 1:00 PM, 30m Short +5R. No existing alert changed. Shadow log: 22 setups, 10 closed
+  trades (4 wins, +14R), 1 open; it includes the 16 Dec, 3:30 PM short Sam rated not valid.
+- Undo: SIDEWAYS_OK=0 and/or SHADOW_LOG=0, or roll back bot.py to 46ecd4e.
 
 ## 22 Dec 2026, 12:45 AM IST: 46ecd4e false-cross odds ("roll back the false-cross odds")
 Sam asked (22 Dec) how many false crosses the 38% setup has had, what kinds there are, and to see the

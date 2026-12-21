@@ -39,6 +39,11 @@ VOID_ON_CLOSE = os.getenv("VOID_ON_CLOSE", "1") == "1"  # void needs a candle CL
 TREND_RULE = os.getenv("TREND_RULE", "1") == "1"   # skip setups against the trend (Sam, 21 Dec): see trend_check()
 TREND_EMA = int(os.getenv("TREND_EMA", 50))     # trend average: this many candles (EMA of closes), same timeframe
 TREND_LOOK = int(os.getenv("TREND_LOOK", 48))   # lower high / higher low: compared with this many candles before the swing start
+SIDEWAYS_OK = os.getenv("SIDEWAYS_OK", "1") == "1"   # option 1 (Sam, 22 Dec): let a long sideways pullback that ends in a sharp move into the zone through
+SW_MIN_BARS = int(os.getenv("SW_MIN_BARS", 8))          # pullback candles incl. the hammer
+SW_LAST_SHARE = float(os.getenv("SW_LAST_SHARE", 50)) / 100   # last 3 candles make at least this share of the pullback move
+SHADOW_LOG = os.getenv("SHADOW_LOG", "1") == "1"     # other not-clean setups: tracked silently in shadow_log.csv, no Telegram alert (Sam, 22 Dec)
+SHADOW_FILE = os.getenv("SHADOW_FILE", "shadow_log.csv")
 FC_PROB = os.getenv("FC_PROB", "1") == "1"   # show measured false-cross / failed-entry odds in alerts (Sam, 22 Dec)
 CLEAN_RETRACE = os.getenv("CLEAN_RETRACE", "1") == "1"   # pullback must be clean: solid bodies, no wicky chop (Sam, 16 Dec, S161530)
 RQ_BODY = float(os.getenv("RQ_BODY", 35)) / 100   # pullback candles: average body at least this share of the candle
@@ -153,6 +158,9 @@ class Engine:
         self.legcount = {}     # leg id -> setups made
         self.skipped = []      # (t, side, fresh, noise) setups dropped by the fresh/chop rule
         self.hu = {}           # leg id -> zone level of last heads-up
+        self.shadow_ids = set()  # shadow setups: tracked, never alerted
+        self.shadow_all = []
+        self.shadow_legcount = {}
         self.events = []
         self.ema = []          # moving average of closes, for the trend rule
 
@@ -249,6 +257,8 @@ class Engine:
                     deep=deep, name=name, id=f"{self.tf}:{side}:{R[a][0]}")
 
     def _emit(self, ts, key, kind, text, ctx=None):
+        if self.shadow_ids and any(sid in key for sid in self.shadow_ids):
+            return              # shadow setup: no alert
         self.events.append((ts, key, kind, text, ctx))
 
     def _lctx(self, L):
@@ -385,8 +395,8 @@ class Engine:
         lw_, uw_ = min(o, c) - l, h - max(o, c)
         for L in prev_legs:
             if self.legcount.get(L["id"], 0) >= MAX_SETUPS_PER_LEG: continue
-            if any(not s["done"] and s["leg"] == L["id"] for s in self.setups): continue
-            if any(s["t"] == t and s["side"] == L["side"] for s in self.setups): continue
+            if any(not s["done"] and s["leg"] == L["id"] and not s.get("shadow") for s in self.setups): continue
+            if any(s["t"] == t and s["side"] == L["side"] and not s.get("shadow") for s in self.setups): continue
             if L["side"] == "LONG":
                 shape = lw_ >= 1.5 * body and lw_ >= 0.45 * rng and uw_ <= 0.35 * rng
                 at_zone = l <= L["zhi"] * 1.0005 and c >= L["zlo"] and l > L["deep"]
@@ -417,10 +427,20 @@ class Engine:
                 continue
             rq = retrace_quality(pb, L["side"])
             clean = rq["n"] == 0 or (rq["body"] >= RQ_BODY and rq["eff"] >= RQ_EFF)
+            sideways, shadow = False, False
             if CLEAN_RETRACE and not clean:
-                self.skipped.append((t, L["side"], fresh, f"{noise}, pullback not clean "
-                                     f"(bodies {rq['body']:.0%}, straight {rq['eff']:.0%})"))
-                continue
+                if SIDEWAYS_OK and sharp_end(self, L, i, h, l, rq):
+                    sideways = True
+                elif SHADOW_LOG:
+                    shadow = True
+                    if (self.shadow_legcount.get(L["id"], 0) >= MAX_SETUPS_PER_LEG or
+                            any(not s["done"] and s["leg"] == L["id"] and s.get("shadow") for s in self.setups) or
+                            any(s["t"] == t and s["side"] == L["side"] and s.get("shadow") for s in self.setups)):
+                        continue
+                else:
+                    self.skipped.append((t, L["side"], fresh, f"{noise}, pullback not clean "
+                                         f"(bodies {rq['body']:.0%}, straight {rq['eff']:.0%})"))
+                    continue
             tr = trend_check(self, L, i, c)
             if TREND_RULE and not tr["ok"]:
                 self.skipped.append((t, L["side"], fresh, f"{noise}, against the trend ({tr['why']})"))
@@ -428,8 +448,12 @@ class Engine:
             imp_bars, pb_bars = L["b"] - L["a"], i - L["b"]
             imp_move, pb_move = abs(L["B"] - L["A"]), abs(L["B"] - (l if L["side"] == "LONG" else h))
             slow = pb_bars > 0 and (pb_move / pb_bars) <= (imp_move / max(imp_bars, 1))
-            self.legcount[L["id"]] = self.legcount.get(L["id"], 0) + 1
+            if shadow:
+                self.shadow_legcount[L["id"]] = self.shadow_legcount.get(L["id"], 0) + 1
+            else:
+                self.legcount[L["id"]] = self.legcount.get(L["id"], 0) + 1
             sid = f"{L['id']}:{t}"
+            if shadow: self.shadow_ids.add(sid)
             code = ("L" if L["side"] == "LONG" else "S") + time.strftime("%d%H%M", time.gmtime(t / 1000 + 19800)) + ("" if self.tf == "30m" else "h")
             g = time.gmtime(t / 1000 + 19800)
             title = (f"{g.tm_mday} {time.strftime('%b', g)}, {time.strftime('%I:%M %p', g).lstrip('0')}, "
@@ -441,7 +465,13 @@ class Engine:
                      state="pending", done=False, tp4=False, label=label, t=t,
                      A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], code=code, title=title,
                      dot=dot, tag=tag, ctx=ctx, sweep=sweep, slow=slow, name=L["name"], fresh=fresh, noise=noise, rq=rq,
-                     tr=tr)
+                     tr=tr, sideways=sideways, shadow=shadow)
+            if shadow: self.shadow_all.append(s)
+            else:   # a real alert on the same candle replaces a shadow copy of it
+                dup = [x for x in self.shadow_all if x["t"] == t and x["side"] == L["side"]]
+                if dup:
+                    self.shadow_all = [x for x in self.shadow_all if x not in dup]
+                    self.setups = [x for x in self.setups if x not in dup]
             self.setups.append(s)
             self._emit(t, f"SET:{sid}", "SETUP", setup_text(s), ctx)
         self.setups = [s for s in self.setups if not s["done"] or s["t"] > t - 50 * self.bar_ms]
@@ -484,6 +514,68 @@ def fc_entry(s, c):
     p = round(bad / n * 100)
     return (f"\n\n🎲 Chance this entry fails (stop loss before 1:4): about {p}%. "
             f"Since {FC['since']}, {bad} of {n} {why} hit the stop first (small sample).")
+
+
+def sharp_end(e, L, i, h, l, rq):
+    """Option 1 (Sam, 22 Dec, from his 19 Dec 11 PM 30m long): a long, mostly sideways pullback that ends
+    in one sharp move into the zone passes the clean-pullback rule."""
+    long_ = L["side"] == "LONG"
+    if i - L["b"] < SW_MIN_BARS or rq["eff"] >= RQ_EFF: return False
+    last3 = e.R[max(L["b"] + 1, i - 2):i + 1]
+    fin = (max(r[2] for r in last3) - l) if long_ else (h - min(r[3] for r in last3))
+    tot = abs(L["B"] - (l if long_ else h))
+    return tot > 0 and fin / tot >= SW_LAST_SHARE
+
+
+def sideways_line(s):
+    if not s.get("sideways"): return ""
+    return "↘️ Pullback: long and sideways, then one sharp move into the zone (allowed since 22 Dec, like your 19 Dec long)\n"
+
+
+SHADOW_COLS = ["Name", "Timeframe", "Side", "Hammer time (IST)", "Entry", "Stop loss", "Target 1:4", "Target 1:5",
+               "Swing from", "Swing to", "Pullback bodies", "Pullback straight", "Status", "Result (R)", "Source", "Updated (IST)"]
+SHADOW_WORDS = {"pending": "waiting for entry", "active": "triggered, running", "cancelled": "cancelled, no trade",
+                "void": "void, no trade", "sl": "stop loss hit", "tp4": "1:4 hit, then back to stop", "tp5": "1:5 hit"}
+
+
+def shadow_row(s, tf, src):
+    st = s["state"]
+    word = SHADOW_WORDS.get(st, st)
+    if st == "active" and s.get("tp4"): word = "1:4 hit, running for 1:5"
+    res = 5 if st == "tp5" else 4 if (st == "tp4" or s.get("tp4")) else -1 if st == "sl" else 0 if st in ("cancelled", "void") else ""
+    g = time.gmtime(s["t"] / 1000 + 19800)
+    return [s.get("title") or s["code"], "30m" if tf == "30m" else "1H", s["side"].title(),
+            time.strftime("%d %b %Y %I:%M %p", g), round(s["entry"]), round(s["sl"]), round(s["tp"][0]), round(s["tp"][1]),
+            round(s["A"]), round(s["B"]), f"{s['rq']['body']:.0%}", f"{s['rq']['eff']:.0%}", word, res, src,
+            time.strftime("%d %b %Y %I:%M %p", time.gmtime(time.time() + 19800))]
+
+
+def write_shadow(engines, src="live", path=None):
+    """Merge shadow setups into the CSV that the journal's Shadow tab reads. Rows are keyed by name."""
+    import csv
+    path = path or SHADOW_FILE
+    rows = {}
+    if os.path.exists(path):
+        with open(path, newline="") as fh:
+            for r in list(csv.reader(fh))[1:]:
+                if r: rows[(r[0], r[1])] = r
+    changed = False
+    for tf, e in engines:
+        for s in e.shadow_all:
+            new = shadow_row(s, tf, src)
+            k = (new[0], new[1])
+            old = rows.get(k)
+            if old: new[14] = old[14]
+            if old is None or old[:14] != new[:14]:
+                rows[k] = new; changed = True
+    if changed or not os.path.exists(path):
+        def when(r):
+            try: return time.mktime(time.strptime(r[3], "%d %b %Y %I:%M %p"))
+            except ValueError: return 0
+        with open(path, "w", newline="") as fh:
+            w = csv.writer(fh); w.writerow(SHADOW_COLS)
+            for r in sorted(rows.values(), key=when): w.writerow(r)
+    return changed
 
 
 def trend_check(e, L, i, c):
@@ -563,7 +655,8 @@ def setup_text(s, top=None):
             f"〰️ Chop at the zone before it: {s.get('noise', 0)} candle(s)\n"
             f"🧹 Pullback candles: bodies {s.get('rq', {}).get('body', 1):.0%}, straight {s.get('rq', {}).get('eff', 1):.0%}\n"
             f"📈 With the trend: {s['tr']['why'] if s.get('tr') else 'not checked'}\n"
-            f"{fc_setup()}\n"
+            f"{fc_setup()}"
+            f"{sideways_line(s)}\n"
             f"❓ <b>Is this a valid setup?</b> Tell Claude <code>valid {tname(s)}</code> or "
             f"<code>not valid {tname(s)}</code> and why (e.g. retracement not visible).\n"
             f"If you trade it: <code>took {tname(s)}</code> / <code>skipped {tname(s)}</code>\n\n"
@@ -789,13 +882,20 @@ def live():
             now = time.time() * 1000
             since = max(st["since"] or 0, now - 90 * 60000)   # never send stale alerts
             sent = set(st["sent"])
+            engines = []
             for tf in TFS:
                 e = run_engine(tf, rows)
+                engines.append((tf, e))
                 for ts, key, kind, text, ctx in e.events:
                     bar_ms = e.bar_ms
                     if key in sent or ts + bar_ms < since: continue
                     send(text, chart_png(ctx, rows, ts, source=source) if ctx else None)
                     print(ist(ts), kind, key); sent.add(key); st["sent"].append(key)
+            if SHADOW_LOG:
+                try:
+                    if write_shadow(engines): print("shadow log updated")
+                except Exception as ex:
+                    print("shadow log error:", ex)
             if first:
                 print(plain(watching(rows, source)[0])); first = False
             st["since"] = now - 35 * 60000
