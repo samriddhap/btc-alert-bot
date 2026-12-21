@@ -16,6 +16,25 @@ Newest first. Each entry says what changed and how to undo it.
   alerts.yml (env) and restart the run, or roll back to 4f91fe1.
 - Only the readable-name rule ("roll back the readable-name rule"): set READABLE_NAMES to 0 in
   alerts.yml (env) and restart the run, or roll back to c75a9c7.
+- Only the trend rule ("roll back the trend rule"): set TREND_RULE to 0 in alerts.yml (env) and restart
+  the run, or roll back to 7f09d47.
+
+## 21 Dec 2026, 9:30 PM IST: 3c8e070 trend rule ("roll back the trend rule")
+Sam asked (21 Dec) to study the profitable trades and improve the 38% setup. Replaying the bot on
+11 Oct - 21 Dec (Binance spot to 8 Dec, Binance perp from 9 Dec, 30m + 1H) showed that trades against the
+trend lost: 8 of them, 1 winner, -2R in total. Sam's winners (14 Dec 8:00 AM, 16 Dec 6:00 PM and
+21 Dec 12:00 PM 30m shorts) all went with the trend; he noted "the trend was right" on 14 Dec.
+- New: a setup is sent only if it goes with the trend. That means the hammer closes on the trade's side of
+  the 50-candle moving average of closes (short below, long above, same timeframe), OR the swing starts from a
+  lower high (short) / higher low (long) compared with the 48 candles before it. Setups that fail both are
+  skipped (logged in the run as "against the trend").
+- Setup alerts show a line "With the trend: yes, ..." saying which test passed.
+- Backtest 11 Oct - 21 Dec: 48 trades, 19 wins (40%), +62R before; 42 trades, 19 wins (45%), +68R after.
+  Removed 6 losing trades and no winners. Binance perp 9-21 Dec: 13 trades +32R before, 12 trades +33R after
+  (the only one removed is the 15 Dec 8:30 PM 1H long, which Sam rated partly valid and which hit its stop).
+  All of Sam's reference trades are kept, including the 14 Dec 12:00 AM model short.
+- Unchanged: the clean-retracement minimum (35% / 25%) and every other rule.
+- Undo: TREND_RULE=0 or roll back to 7f09d47, or change TREND_EMA (candles) / TREND_LOOK (candles).
 
 ## 16 Dec 2026, 10:15 PM IST: 709f257 readable trade names ("roll back the readable-name rule")
 Sam found codes like S161730h hard to read. Every setup is now named by its date, IST hammer-candle time,
