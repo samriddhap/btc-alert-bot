@@ -15,7 +15,7 @@ concurrency:
   group: ${{ inputs.test && 'test' || 'scanner' }}
   cancel-in-progress: false
 permissions:
-  contents: read
+  contents: write
   actions: write
 jobs:
   scan:
@@ -46,6 +46,18 @@ jobs:
         with:
           path: state.json
           key: bot-state-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save the shadow log
+        # Setups that only the not-clean pullback would have let through are tracked silently
+        # in shadow_log.csv (no Telegram); the journal's Shadow trades tab reads that file.
+        if: always() && !inputs.test && hashFiles('shadow_log.csv') != ''
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add shadow_log.csv
+          if git diff --cached --quiet; then echo "shadow log unchanged"; exit 0; fi
+          git commit -q -m "Update shadow log"
+          git pull -q --rebase origin ${{ github.ref_name }} || { git rebase --abort; echo "shadow log: rebase failed"; exit 0; }
+          git push -q origin HEAD:${{ github.ref_name }} || echo "shadow log: push failed"
       - name: Start the next watch run
         if: always() && !cancelled() && !inputs.test
         run: gh workflow run alerts.yml --ref ${{ github.ref_name }} -f test=false
