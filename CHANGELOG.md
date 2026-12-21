@@ -24,6 +24,16 @@ Newest first. Each entry says what changed and how to undo it.
   alerts.yml (env) and restart the run.
 - Only the shadow log ("roll back the shadow log"): set SHADOW_LOG to 0 in alerts.yml (env) and restart the run.
   Both together: roll back bot.py to 46ecd4e and alerts.yml to the version before this change.
+- Only the order line ("roll back the order line"): set ORDER_LINE to 0 in alerts.yml (env) and restart the run,
+  or roll back bot.py to 129b202.
+
+## 22 Dec 2026, 1:55 AM IST: order line in setup alerts ("roll back the order line")
+Sam asked (22 Dec) for an order-ready line in each setup alert, so he can leave a Binance order waiting when
+he can't watch. Setup alerts (his chat and the friends' group) now show: side, Stop Market, trigger = the alert's
+entry (Last price), take profit = the 1:4 target, stop loss = the alert's stop, size left to him, and a reminder
+that it fills on a touch, not a candle close, and should be cancelled if 3 candles pass with no entry.
+Text only: the bot places no order and has no Binance account access. Rules and levels are unchanged.
+- Undo: ORDER_LINE=0 or roll back bot.py to 129b202.
 
 ## 22 Dec 2026, 1:45 AM IST: sideways-pullback exception + shadow log ("roll back the sideways exception", "roll back the shadow log")
 Sam rated the 19 Dec, 11:00 PM, 30m Long valid, though the clean-retracement rule skipped it (about 9 hours

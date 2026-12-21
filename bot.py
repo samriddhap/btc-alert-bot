@@ -44,6 +44,7 @@ SW_MIN_BARS = int(os.getenv("SW_MIN_BARS", 8))          # pullback candles incl.
 SW_LAST_SHARE = float(os.getenv("SW_LAST_SHARE", 50)) / 100   # last 3 candles make at least this share of the pullback move
 SHADOW_LOG = os.getenv("SHADOW_LOG", "1") == "1"     # other not-clean setups: tracked silently in shadow_log.csv, no Telegram alert (Sam, 22 Dec)
 SHADOW_FILE = os.getenv("SHADOW_FILE", "shadow_log.csv")
+ORDER_LINE = os.getenv("ORDER_LINE", "1") == "1"   # Sam, 22 Dec: values to type into a Binance stop order (text only)
 FC_PROB = os.getenv("FC_PROB", "1") == "1"   # show measured false-cross / failed-entry odds in alerts (Sam, 22 Dec)
 CLEAN_RETRACE = os.getenv("CLEAN_RETRACE", "1") == "1"   # pullback must be clean: solid bodies, no wicky chop (Sam, 16 Dec, S161530)
 RQ_BODY = float(os.getenv("RQ_BODY", 35)) / 100   # pullback candles: average body at least this share of the candle
@@ -527,6 +528,17 @@ def sharp_end(e, L, i, h, l, rq):
     return tot > 0 and fin / tot >= SW_LAST_SHARE
 
 
+def order_line(s):
+    """Order-ready values for a Binance USD-M BTCUSDT stop order. Text only: the bot places no order."""
+    if not ORDER_LINE: return ""
+    side = "Buy / Long" if s["side"] == "LONG" else "Sell / Short"
+    return (f"📲 <b>Binance order (USDⓈ-M BTCUSDT, if you want it waiting):</b>\n"
+            f"{side} · Stop Market · Trigger <code>{s['entry']:.1f}</code> (Last price)\n"
+            f"TP <code>{s['tp'][0]:.1f}</code> (1:4) · SL <code>{s['sl']:.1f}</code> · size: your choice\n"
+            f"It fills on a touch, not a candle close, so a false cross can trigger it. "
+            f"Cancel it if 3 candles pass with no entry.\n\n")
+
+
 def sideways_line(s):
     if not s.get("sideways"): return ""
     return "↘️ Pullback: long and sideways, then one sharp move into the zone (allowed since 22 Dec, like your 19 Dec long)\n"
@@ -647,6 +659,7 @@ def setup_text(s, top=None):
             f"🎯 Target 1:4: {f(s['tp'][0])}\n"
             f"🏆 Target 1:5: {f(s['tp'][1])}\n"
             f"⏳ Entry counts only on a candle close past it, within 3 candles\n\n"
+            f"{order_line(s)}"
             f"📐 Swing ({s['name']}): {f(s['A'])} → {f(s['B'])}\n"
             f"📏 38% zone: {f(s['zlo'])} - {f(s['zhi'])}\n"
             f"💧 Sweep of recent {sw}: {'yes' if s['sweep'] else 'no'}\n"
