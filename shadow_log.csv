@@ -15,16 +15,16 @@ Name,Timeframe,Side,Hammer time (IST),Entry,Stop loss,Target 1:4,Target 1:5,Swin
 "5 Dec, 10:30 AM, 1H Short",1H,Short,05 Dec 2026 10:30 AM,44153,45247,39779,38685,48048,43361,30%,31%,"cancelled, no trade",0,live,25 Dec 2026 10:29 PM
 "5 Dec, 2:00 PM, 30m Short",30m,Short,05 Dec 2026 02:00 PM,44983,45428,43204,42760,48792,43370,51%,16%,1:5 hit,5,replay 11 Oct-21 Dec,22 Dec 2026 01:19 AM
 "6 Dec, 10:30 AM, 30m Long",30m,Long,06 Dec 2026 10:30 AM,44118,43765,45529,45882,42540,44587,61%,12%,"void, no trade",0,replay 11 Oct-21 Dec,22 Dec 2026 01:19 AM
-"6 Dec, 10:30 AM, 1H Long",1H,Long,06 Dec 2026 10:30 AM,44096,43743,45508,45861,42519,44603,18%,18%,"void, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 08:09 AM
+"6 Dec, 10:30 AM, 1H Long",1H,Long,06 Dec 2026 10:30 AM,44096,43743,45508,45861,42519,44603,18%,18%,"void, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 10:37 AM
 "6 Dec, 4:30 PM, 1H Short",1H,Short,06 Dec 2026 04:30 PM,44901,45370,43025,42556,51434,40797,43%,14%,"void, no trade",0,replay 11 Oct-21 Dec,25 Dec 2026 05:29 PM
 "6 Dec, 4:30 PM, 30m Short",30m,Short,06 Dec 2026 04:30 PM,44901,45370,43025,42556,51120,41312,41%,12%,"void, no trade",0,live,25 Dec 2026 04:29 PM
 "7 Dec, 12:00 PM, 30m Short",30m,Short,07 Dec 2026 12:00 PM,47980,48442,46136,45675,59356,41312,42%,13%,stop loss hit,-1,live,24 Dec 2026 04:29 AM
-"8 Dec, 2:30 AM, 1H Long",1H,Long,08 Dec 2026 02:30 AM,47837,47283,50053,50607,46045,48250,25%,-27%,"void, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 08:09 AM
+"8 Dec, 2:30 AM, 1H Long",1H,Long,08 Dec 2026 02:30 AM,47837,47283,50053,50607,46045,48250,25%,-27%,"void, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 10:37 AM
 "9 Dec, 3:30 PM, 1H Short",1H,Short,09 Dec 2026 03:30 PM,48132,49217,43791,42706,60737,41312,42%,10%,"void, no trade",0,live,22 Dec 2026 06:29 PM
-"10 Dec, 11:30 PM, 30m Short",30m,Short,10 Dec 2026 11:30 PM,47400,47708,46169,45862,48479,47228,44%,20%,"cancelled, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 08:09 AM
-"13 Dec, 6:30 PM, 1H Short",1H,Short,13 Dec 2026 06:30 PM,47671,48076,46055,45650,48628,47661,26%,26%,stop loss hit,-1,replay 11 Oct-21 Dec,26 Dec 2026 08:09 AM
-"16 Dec, 6:30 AM, 30m Short",30m,Short,16 Dec 2026 06:30 AM,44315,44782,42447,41980,45779,44105,9%,-9%,"void, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 08:09 AM
-"16 Dec, 7:30 AM, 30m Short",30m,Short,16 Dec 2026 07:30 AM,44534,44792,43500,43241,45674,44281,25%,20%,"void, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 08:09 AM
-"16 Dec, 3:30 PM, 30m Short",30m,Short,16 Dec 2026 03:30 PM,43729,44093,42270,41906,45227,43368,25%,25%,"cancelled, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 08:09 AM
-"21 Dec, 9:30 AM, 1H Long",1H,Long,21 Dec 2026 09:30 AM,45706,45358,47096,47443,42681,47279,40%,12%,stop loss hit,-1,live,26 Dec 2026 08:09 AM
-"21 Dec, 11:30 AM, 1H Short",1H,Short,21 Dec 2026 11:30 AM,45652,46038,44106,43719,46983,45358,29%,29%,closed at +1R (stop moved at 1:3),1.0,replay 11 Oct-21 Dec,26 Dec 2026 08:09 AM
+"10 Dec, 11:30 PM, 30m Short",30m,Short,10 Dec 2026 11:30 PM,47400,47708,46169,45862,48479,47228,44%,20%,"cancelled, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 10:37 AM
+"13 Dec, 6:30 PM, 1H Short",1H,Short,13 Dec 2026 06:30 PM,47671,48076,46055,45650,48628,47661,26%,26%,stop loss hit,-1,replay 11 Oct-21 Dec,26 Dec 2026 10:37 AM
+"16 Dec, 6:30 AM, 30m Short",30m,Short,16 Dec 2026 06:30 AM,44315,44782,42447,41980,45779,44105,9%,-9%,"void, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 10:37 AM
+"16 Dec, 7:30 AM, 30m Short",30m,Short,16 Dec 2026 07:30 AM,44534,44792,43500,43241,45674,44281,25%,20%,"void, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 10:37 AM
+"16 Dec, 3:30 PM, 30m Short",30m,Short,16 Dec 2026 03:30 PM,43729,44093,42270,41906,45227,43368,25%,25%,"cancelled, no trade",0,replay 11 Oct-21 Dec,26 Dec 2026 10:37 AM
+"21 Dec, 9:30 AM, 1H Long",1H,Long,21 Dec 2026 09:30 AM,45706,45358,47096,47443,42681,47279,40%,12%,stop loss hit,-1,live,26 Dec 2026 10:37 AM
+"21 Dec, 11:30 AM, 1H Short",1H,Short,21 Dec 2026 11:30 AM,45652,46038,44106,43719,46983,45358,29%,29%,closed at +1R (stop moved at 1:3),1.0,replay 11 Oct-21 Dec,26 Dec 2026 10:37 AM
