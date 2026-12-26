@@ -47,7 +47,8 @@ SHADOW_FILE = os.getenv("SHADOW_FILE", "shadow_log.csv")
 ORDER_LINE = os.getenv("ORDER_LINE", "1") == "1"
 EXIT_BE = os.getenv("EXIT_BE", "1") == "1"         # Sam, 22 Dec: aim for 1:5; at 1:3 move the stop to +1R
 BE_AT = float(os.getenv("BE_AT", 3))                 # R reached that moves the stop
-BE_TO = float(os.getenv("BE_TO", 1))                 # where the stop goes, in R   # Sam, 22 Dec: values to type into a Binance stop order (text only)
+BE_TO = float(os.getenv("BE_TO", 1))                 # where the stop goes, in R
+TOUCH_TRACK = os.getenv("TOUCH_TRACK", "1") == "1"   # Sam, 26 Dec: also follow a resting stop order filled on the first touch   # Sam, 22 Dec: values to type into a Binance stop order (text only)
 FC_PROB = os.getenv("FC_PROB", "1") == "1"   # show measured false-cross / failed-entry odds in alerts (Sam, 22 Dec)
 CLEAN_RETRACE = os.getenv("CLEAN_RETRACE", "1") == "1"   # pullback must be clean: solid bodies, no wicky chop (Sam, 16 Dec, S161530)
 RQ_BODY = float(os.getenv("RQ_BODY", 35)) / 100   # pullback candles: average body at least this share of the candle
@@ -265,6 +266,45 @@ class Engine:
             return              # shadow setup: no alert
         self.events.append((ts, key, kind, text, ctx))
 
+    def _touch(self, s, t, h, l):
+        long_ = s["side"] == "LONG"
+        if not s.get("touched"):
+            if s["state"] != "pending": return
+            if not ((h >= s["entry"]) if long_ else (l <= s["entry"])): return
+            s["touched"], s["tstate"], s["tstop"], s["tt"] = True, "open", s["sl"], t
+            # same candle: the order of touch and stop is unknown, so count the stop (conservative)
+            if (l <= s["sl"]) if long_ else (h >= s["sl"]):
+                self._tclose(s, t, "sl")
+            return
+        if s.get("tstate") != "open": return
+        if s["state"] == "active":          # a clean close came: the normal alerts take over
+            s["tstate"] = "handed"; return
+        d = abs(s["entry"] - s["sl"])
+        best = ((h - s["entry"]) if long_ else (s["entry"] - l)) / d if d else 0
+        stop = s["tstop"]
+        if (l <= stop) if long_ else (h >= stop):
+            self._tclose(s, t, "be1" if s.get("tmoved") else "sl"); return
+        if (h >= s["tp"][1]) if long_ else (l <= s["tp"][1]):
+            self._tclose(s, t, "tp5"); return
+        if EXIT_BE and not s.get("tmoved") and best >= BE_AT:
+            lvl, ns = be_levels(s)
+            s["tmoved"], s["tstop"] = True, ns     # applies from the next candle
+            self._emit(t, f"TMOVE:{s['id']}", "MOVE",
+                       f"{self._sh(s, '🔒 <b>MOVE YOUR STOP TO +1R NOW</b>')}\n\n{when(t)}\n\n"
+                       f"Price reached 1:{BE_AT:g} at <b>{f(lvl)}</b>.\n"
+                       f"▶️ Move your stop loss to <b>{f(ns)}</b> (+{BE_TO:g}R). Target stays 1:5 at {f(s['tp'][1])}.\n"
+                       f"{touch_note(s)}\n<i>Alert only. No order is changed.</i>", s["ctx"])
+
+    def _tclose(self, s, t, how):
+        s["tstate"] = how
+        head, line = {
+            "sl": ("🛑 <b>STOP LOSS HIT</b>", f"Price reached the stop loss <b>{f(s['sl'])}</b> (-1R)."),
+            "be1": ("🔒 <b>CLOSED AT +1R</b>", f"Price came back to the moved stop <b>{f(s['tstop'])}</b> after reaching 1:{BE_AT:g}. Trade closed at <b>+{BE_TO:g}R</b>."),
+            "tp5": ("🏆 <b>TARGET 1:5 HIT</b>", f"1:5 target <b>{f(s['tp'][1])}</b> reached (+5R)."),
+        }[how]
+        self._emit(t, f"T{how.upper()}:{s['id']}", how.upper(),
+                   f"{self._sh(s, head)}\n\n{when(t)}\n\n{line}\n{touch_note(s)}", s["ctx"])
+
     def _lctx(self, L):
         return dict(tf=self.tf, side=L["side"], a_t=self.R[L["a"]][0], b_t=self.R[L["b"]][0],
                     A=L["A"], B=L["B"], zlo=L["zlo"], zhi=L["zhi"], name=L["name"])
@@ -311,6 +351,12 @@ class Engine:
                            f"⏳ <b>Not a trade yet.</b> A setup alert with entry and SL comes only if a hammer forms.",
                            self._lctx(L))
 
+        # 1b) a resting stop order fills on the first touch of the entry (Sam, 26 Dec): follow that
+        #     position for the 1:3 stop move and its result, even before (or without) a clean close.
+        if TOUCH_TRACK:
+            for s in self.setups:
+                if not s.get("shadow"): self._touch(s, t, h, l)
+
         # 2) pending setups: trigger / void / cancel, then results
         for s in self.setups:
             if s["done"]: continue
@@ -355,7 +401,8 @@ class Engine:
                                    f"{self._sh(s, '⚠️ <b>FALSE CROSS, NOT AN ENTRY</b>')}\n\n{when(t + self.bar_ms, 'Candle closed')}\n\n"
                                    f"Price went {word} the entry {f(s['entry'])} (to {f(ext)}) but the candle "
                                    f"closed back at {f(c)}.\nStill waiting for a clean close {word} {f(s['entry'])}."
-                                   f"{fc_after_fake()}", s["ctx"])
+                                   + ("\n📌 A stop order resting at the entry has likely filled; the bot follows it for the 1:3 stop move." if TOUCH_TRACK else "")
+                                   + f"{fc_after_fake()}", s["ctx"])
                         s["fakes"] = s.get("fakes", 0) + 1
                     s["age"] += 1
                     if s["age"] >= EXPIRY:
@@ -404,7 +451,7 @@ class Engine:
                 elif EXIT_BE and not s.get("moved") and best >= BE_AT:
                     lvl, ns = be_levels(s)
                     s["moved"] = True; s["stop"] = ns      # applies from the next candle
-                    self._emit(t, f"MOVE:{s['id']}", "MOVE",
+                    if not s.get("tmoved"): self._emit(t, f"MOVE:{s['id']}", "MOVE",
                                f"{self._sh(s, '🔒 <b>MOVE YOUR STOP TO +1R NOW</b>')}\n\n{when(t)}\n\n"
                                f"Price reached 1:{BE_AT:g} at <b>{f(lvl)}</b>.\n"
                                f"▶️ Move your stop loss to <b>{f(ns)}</b> (+{BE_TO:g}R). Target stays 1:5 at {f(s['tp'][1])}.\n"
@@ -498,7 +545,7 @@ class Engine:
                     self.setups = [x for x in self.setups if x not in dup]
             self.setups.append(s)
             self._emit(t, f"SET:{sid}", "SETUP", setup_text(s), ctx)
-        self.setups = [s for s in self.setups if not s["done"] or s["t"] > t - 50 * self.bar_ms]
+        self.setups = [s for s in self.setups if not s["done"] or s["t"] > t - 50 * self.bar_ms or s.get("tstate") == "open"]
 
 
 # Measured on the bot's own rules replayed on Binance BTCUSDT, 11 Oct - 21 Dec 2026 (30m + 1H), Sam 22 Dec.
@@ -549,6 +596,14 @@ def sharp_end(e, L, i, h, l, rq):
     fin = (max(r[2] for r in last3) - l) if long_ else (h - min(r[3] for r in last3))
     tot = abs(L["B"] - (l if long_ else h))
     return tot > 0 and fin / tot >= SW_LAST_SHARE
+
+
+def touch_note(s):
+    word = {"pending": "No candle has closed past the entry yet",
+            "cancelled": "The setup was cancelled (no clean close in 3 candles)",
+            "void": "The setup went void"}.get(s["state"], "")
+    return (f"📌 For a stop order filled when price touched the entry {f(s['entry'])}"
+            + (f". {word}, so this alert is only for that order." if word else "."))
 
 
 def be_levels(s):

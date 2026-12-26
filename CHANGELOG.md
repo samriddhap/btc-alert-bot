@@ -28,6 +28,23 @@ Newest first. Each entry says what changed and how to undo it.
   or roll back bot.py to 129b202.
 - Only the exit rule ("roll back the exit rule"): set EXIT_BE to 0 in alerts.yml (env) and restart the run,
   or roll back bot.py to f1f4780.
+- Only the resting-order alerts ("roll back the resting-order alerts"): set TOUCH_TRACK to 0 in alerts.yml (env)
+  and restart the run, or roll back bot.py to f814e24.
+
+## 26 Dec 2026, 10:50 AM IST: alerts for a resting stop order ("roll back the resting-order alerts")
+Sam took the 26 Dec, 9:30 AM, 1H Long with a conditional (stop) order resting at the hammer high, which fills on
+a touch, and asked for the 1:3 "trail your stop" alert for it. Until now the 1:3 alert only ran after a clean
+candle close past the entry, so a filled resting order could get no alert.
+- From the first touch of the entry, the bot now also follows that position: "MOVE YOUR STOP TO +1R NOW" at 1:3,
+  then "CLOSED AT +1R", "TARGET 1:5 HIT" or "STOP LOSS HIT". These alerts say they are for a stop order filled
+  on the touch, and they keep going if the setup is later cancelled or voided.
+- When a clean close comes, the normal alerts take over; a 1:3 alert already sent is not repeated.
+- The touch candle: if it also reaches the stop, the stop counts (conservative). A moved stop counts from the next candle.
+- The false-cross alert now adds that a resting stop order has likely filled.
+- ENTRY CONFIRMED, the 3-candle rule and all replay statistics are unchanged (replay 11 Oct - 26 Dec: same 45 closed
+  trades, +69R). For a resting order the replay is much weaker: 27 setups were touched without a clean close,
+  25 of them then hit the stop and 2 closed at +1R (-23R).
+- Switch: TOUCH_TRACK (on). Undo: TOUCH_TRACK=0 or roll back bot.py to f814e24.
 
 ## 22 Dec 2026, 2:10 AM IST: exit rule, stop to +1R at 1:3 ("roll back the exit rule")
 Sam chose (22 Dec, twice) the exit rule from the exit study: aim for 1:5, and once price reaches 1:3 move
