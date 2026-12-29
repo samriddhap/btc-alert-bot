@@ -17,7 +17,7 @@ FROM THE VIDEO
      trades he takes in full size; the others he takes small.
   8. Daily-chart gaps as support/resistance: not used here, Bitcoin perpetual trades nonstop.
 FILLED IN (named settings below, changeable in ema5.yml without touching the code)
-  HOLD, SHIFT_TF, SHIFT_SWING, SCOPE, day = IST calendar day, touch of the level = entry.
+  HOLD, SHIFT_TF, SHIFT_SWING, SCOPE, DAY_START, MIN_SL_PCT, and that a touch of the level is the entry.
 Run modes:
   python ema5.py              live loop (GitHub Actions), RUN_MINUTES long
   python ema5.py backtest     replay the last BT_DAYS days, printed to the log only
@@ -32,7 +32,9 @@ CFG = dict(
     SELL_TF=int(E("SELL_TF", 5)),            # minutes, chart for sells
     BUY_TF=int(E("BUY_TF", 15)),             # minutes, chart for buys
     RR=float(E("RR", 3)),                    # target = RR x risk
-    MAX_TRADES=int(E("MAX_TRADES", 4)),      # trades per IST day, 0 = no limit
+    MAX_TRADES=int(E("MAX_TRADES", 4)),      # trades per day, 0 = no limit
+    DAY_START=int(E("DAY_START", 9)),        # hour (IST) at which that count starts again
+    MIN_SL_PCT=float(E("MIN_SL_PCT", 0)),    # skip alert candles smaller than this % of price, 0 = take all
     HOLD=int(E("HOLD", 0)),                  # candles an alert candle stays valid, 0 = until broken or replaced
     SHIFT_TF=int(E("SHIFT_TF", 15)),         # chart used to see the range shift
     SHIFT_SWING=int(E("SHIFT_SWING", 5)),    # swing high/low = extreme of this many candles on each side
@@ -74,7 +76,7 @@ def history(start):
         out += rows
         if not rows or out[-1][0] + MIN > time.time() * 1000: return out
         start = out[-1][0] + MIN
-        time.sleep(0.15)
+        time.sleep(0.3)
 
 
 # ---------------------------------------------------------------- engine
@@ -123,7 +125,7 @@ class Engine:
                 if b and t // (tf * MIN) != b[0] // (tf * MIN): self._closed(tf)
             hi, lo = h, l
             self.last = [t, h, l]
-            d = int((t + 19800000) // 86400000)
+            d = int((t + 19800000 - self.cfg["DAY_START"] * 3600000) // 86400000)
             if d != self.day: self.day, self.day_n = d, 0
         else:
             hi = h if h > self.last[1] else None         # only what is new since the last look
@@ -168,7 +170,8 @@ class Engine:
         if (l > ema) if side == "SHORT" else (h < ema):
             entry, sl = (l, h) if side == "SHORT" else (h, l)
             risk = abs(entry - sl)
-            if risk <= 0: return
+            if risk <= entry * self.cfg["MIN_SL_PCT"] / 100:
+                self.alert[side] = None; return
             old = self.alert[side]
             tp = entry - self.cfg["RR"] * risk if side == "SHORT" else entry + self.cfg["RR"] * risk
             self.alert[side] = dict(side=side, tf=tf, t=t, close_t=t + tf * MIN, entry=entry, sl=sl, tp=tp, risk=risk,
@@ -426,7 +429,8 @@ def stats(trades, days):
     med = sorted(t["risk"] / t["fill"] * 100 for t in done)[len(done) // 2] if done else 0
     return (f"trades {len(done):4d} ({len(done) / days:4.1f}/day)  wins {len(w):4d}  losses {len(done) - len(w):4d}  "
             f"win% {100 * len(w) / max(1, len(done)):4.1f}  total {net:+7.1f}R  after fees {net - fees:+8.1f}R  "
-            f"max DD {dd:5.1f}R  worst losing run {worst:2d}  median SL {med:.3f}%  unclear {sum(t['unclear'] for t in done)}")
+            f"max DD {dd:5.1f}R  worst losing run {worst:2d}  median SL {med:.3f}% (fees {2 * FEE_PCT / med if med else 0:.2f}R)  "
+            f"unclear {sum(t['unclear'] for t in done)}")
 
 
 def backtest():
@@ -437,14 +441,12 @@ def backtest():
     cut = rows[-1][0] - days * 86400000
     print(f"{len(rows)} one-minute candles {when(rows[0][0])} to {when(rows[-1][0])}, gaps {gaps}, results count the last {days} days")
     print("settings", json.dumps(CFG))
-    runs = [("DEFAULT", {}), ("all trades, no daily limit", dict(SCOPE="all", MAX_TRADES=0)),
-            ("all trades, max 4/day", dict(SCOPE="all", MAX_TRADES=4)),
-            ("shift, no daily limit", dict(SCOPE="shift", MAX_TRADES=0)),
-            ("shift, max 4/day", dict(SCOPE="shift", MAX_TRADES=4))]
-    runs += [(f"shift, no limit, swing {n}", dict(SCOPE="shift", MAX_TRADES=0, SHIFT_SWING=n)) for n in (3, 8)]
-    runs += [(f"shift, no limit, 1:{r}", dict(SCOPE="shift", MAX_TRADES=0, RR=r)) for r in (2, 4, 5)]
-    runs += [(f"all, no limit, 1:{r}", dict(SCOPE="all", MAX_TRADES=0, RR=r)) for r in (2, 4, 5)]
-    runs += [(f"all, no limit, hold {h}", dict(SCOPE="all", MAX_TRADES=0, HOLD=h)) for h in (1, 3)]
+    nolim = dict(MAX_TRADES=0)
+    runs = [("DEFAULT", {}), ("shift, no daily limit", nolim), ("all trades, no daily limit", dict(nolim, SCOPE="all"))]
+    runs += [(f"DEFAULT, day starts {h}:00", dict(DAY_START=h)) for h in (0, 14, 18)]
+    runs += [(f"DEFAULT, stop at least {m}%", dict(MIN_SL_PCT=m)) for m in (0.1, 0.2, 0.3, 0.5)]
+    runs += [(f"all, no limit, stop at least {m}%", dict(nolim, SCOPE="all", MIN_SL_PCT=m)) for m in (0.2, 0.5, 0.8)]
+    runs += [(f"DEFAULT, 1:{x}", dict(RR=x)) for x in (4, 5)]
     for label, cfg in runs:
         e = run_rows(rows, cfg)
         T = [t for t in e.trades if t["fill_t"] >= cut]
