@@ -16,8 +16,14 @@ FROM THE VIDEO
      Once the previous swing high breaks, look for 15-minute buys on the pullback. These are the
      trades he takes in full size; the others he takes small.
   8. Daily-chart gaps as support/resistance: not used here, Bitcoin perpetual trades nonstop.
+WHAT IS SENT (SCOPE)
+  "top"   (since 30 Dec) only a 5-minute sell at a top: the highest price of the last TOP_HOURS hours was
+          made by the alert candles themselves, or at most TOP_NEAR candles before the first of them.
+          No buys, no sells in the middle of a range.
+  "shift" the range-shift trades of rule 7.    "all"  every 5 EMA trade.
+  One setup message per top: when the alert candle moves up, that message is updated in place, silently.
 FILLED IN (named settings below, changeable in ema5.yml without touching the code)
-  HOLD, SHIFT_TF, SHIFT_SWING, SCOPE, DAY_START, MIN_SL_PCT, and that a touch of the level is the entry.
+  TOP_HOURS, TOP_NEAR, HOLD, SHIFT_TF, SHIFT_SWING, SCOPE, DAY_START, MIN_SL_PCT, and that a touch of the level is the entry.
 Run modes:
   python ema5.py              live loop (GitHub Actions), RUN_MINUTES long
   python ema5.py backtest     replay the last BT_DAYS days, printed to the log only
@@ -38,13 +44,15 @@ CFG = dict(
     HOLD=int(E("HOLD", 0)),                  # candles an alert candle stays valid, 0 = until broken or replaced
     SHIFT_TF=int(E("SHIFT_TF", 15)),         # chart used to see the range shift
     SHIFT_SWING=int(E("SHIFT_SWING", 5)),    # swing high/low = extreme of this many candles on each side
-    SCOPE=E("SCOPE", "shift"),               # "shift" = only range-shift trades, "all" = every 5 EMA trade
+    SCOPE=E("SCOPE", "top"),                 # "top" = only sells at a top, "shift" = range-shift trades, "all" = every trade
+    TOP_HOURS=float(E("TOP_HOURS", 24)),     # a top = the highest price of this many hours
+    TOP_NEAR=int(E("TOP_NEAR", 3)),          # it may be this many candles older than the first alert candle
 )
 FEE_PCT = float(E("FEE_PCT", 0.05))          # Binance USD-M taker fee per side, % (backtest "after fees" only)
 POLL_SEC = int(E("POLL_SEC", 20))
 STALE_MIN = int(E("STALE_MIN", 10))          # never send a setup/entry older than this
 STATE_FILE = E("STATE_FILE", "ema5_state.json")
-KEEP = 160                                   # closed candles kept per chart
+KEEP = 160                                   # closed candles kept per chart (more where TOP_HOURS needs it)
 MIN = 60000
 
 
@@ -89,6 +97,7 @@ class Engine:
         self.strict = strict                 # backtest: count an unclear entry minute as a loss
         c = self.cfg
         self.tfs = sorted({c["SELL_TF"], c["BUY_TF"], c["SHIFT_TF"]})
+        self.keep = {str(tf): max(KEEP, int(c["TOP_HOURS"] * 60 / tf) + 5) for tf in self.tfs}
         self.last = None                     # newest minute seen: [t, high, low]
         self.cur = {str(tf): None for tf in self.tfs}      # candle being built
         self.bars = {str(tf): [] for tf in self.tfs}       # closed candles [t,o,h,l,c,ema]
@@ -147,7 +156,7 @@ class Engine:
         a = 2 / (n + 1)
         ema = b[4] if not bars else bars[-1][5] + a * (b[4] - bars[-1][5])
         bars.append(b + [ema])
-        if len(bars) > KEEP: del bars[0]
+        if len(bars) > self.keep[k]: del bars[0]
         if tf == self.cfg["SHIFT_TF"]: self._structure(bars)
         if tf == self.cfg["SELL_TF"]: self._alert("SHORT", tf, bars)
         if tf == self.cfg["BUY_TF"]: self._alert("LONG", tf, bars)
@@ -174,17 +183,26 @@ class Engine:
                 self.alert[side] = None; return
             old = self.alert[side]
             tp = entry - self.cfg["RR"] * risk if side == "SHORT" else entry + self.cfg["RR"] * risk
+            run = old["run"] if old else t
             self.alert[side] = dict(side=side, tf=tf, t=t, close_t=t + tf * MIN, entry=entry, sl=sl, tp=tp, risk=risk,
-                                    run=(old["run"] if old else t), announced=False)
+                                    run=run, announced=False, top=side == "SHORT" and self._at_top(run, t, tf, bars))
             self.n_alerts += 1
         elif self.alert[side] and self.cfg["HOLD"] and t - self.alert[side]["t"] >= self.cfg["HOLD"] * tf * MIN:
             self.alert[side] = None
+
+    def _at_top(self, run, t, tf, bars):
+        """Was the highest price of the last TOP_HOURS made by these alert candles (or just before them)?"""
+        since = t - self.cfg["TOP_HOURS"] * 3600000
+        if bars[0][0] > since: return False                # not enough candles yet to say
+        R = [b for b in bars if b[0] > since]
+        return max(R, key=lambda b: (b[2], b[0]))[0] >= run - self.cfg["TOP_NEAR"] * tf * MIN
 
     def _ready(self, side):
         """May this side's alert candle be traded right now?"""
         c = self.cfg
         if self.trade: return False                       # one trade at a time, no opposite trade
         if c["MAX_TRADES"] and self.day_n >= c["MAX_TRADES"]: return False
+        if c["SCOPE"] == "top": return side == "SHORT" and bool(self.alert[side]) and self.alert[side].get("top", False)
         return c["SCOPE"] == "all" or self.bias == side
 
     def _price(self, t, o, hi, lo, c, new_min):
@@ -198,8 +216,9 @@ class Engine:
             if not al: continue
             sh = side == "SHORT"
             if not ((lo is not None and lo < al["entry"]) if sh else (hi is not None and hi > al["entry"])): continue
+            ready = self._ready(side)
             self.alert[side] = None                       # broken: used up either way
-            if closed_now or not self._ready(side): continue
+            if closed_now or not ready: continue
             fill = al["entry"]
             if new_min: fill = min(fill, o) if sh else max(fill, o)
             tr = dict(al, fill=fill, fill_t=t, shift=self.bias == side, state="active", end_t=None, r=None,
@@ -247,11 +266,11 @@ def dot(s): return "🔴" if s["side"] == "SHORT" else "🟢"
 
 def setup_text(s, rr):
     sh = s["side"] == "SHORT"
-    return (f"{dot(s)} <b>5 EMA setup: BTC {word(s)}</b>\n{name(s)}\n\n"
+    return (f"{dot(s)} <b>5 EMA setup: BTC {word(s)}{' AT THE TOP' if s.get('top') else ''}</b>\n{name(s)}\n\n"
             f"{'Sell below' if sh else 'Buy above'}: <b>{fmt(s['entry'])}</b>\n"
             f"SL: <b>{fmt(s['sl'])}</b>\n"
             f"TP: <b>{fmt(s['tp'])}</b> (1:{rr:g})"
-            + ("\n\nReplaces the earlier 5 EMA level." if s.get("moved_told") else ""))
+            + (f"\n\nUpdated {when(s['close_t']).split(', ')[1]}: moved to the new candle." if s.get("moved_told") else ""))
 
 
 def entry_text(s):
@@ -337,13 +356,25 @@ def tg(method, fields, photo=None):
         raise RuntimeError(f"telegram {method}: {type(ex).__name__}") from None
 
 
-def send(text, png=None):
+def send(text, png=None, edit=None):
+    """Sends a message and returns [message id, has a photo]. With edit=[id, photo] it updates that one instead (no new
+    notification), and sends a new one only if Telegram refuses the update."""
     chat = os.environ["TELEGRAM_CHAT_ID"]            # the owner's own chat only
+    if edit and png and edit[1]:
+        try:
+            media = json.dumps({"type": "photo", "media": "attach://photo", "caption": text, "parse_mode": "HTML"})
+            tg("editMessageMedia", {"chat_id": chat, "message_id": edit[0], "media": media}, png); return edit
+        except Exception as ex: print("update failed, sending a new message:", ex)
     if png:
         try:
-            tg("sendPhoto", {"chat_id": chat, "caption": text, "parse_mode": "HTML"}, png); return
+            m = tg("sendPhoto", {"chat_id": chat, "caption": text, "parse_mode": "HTML"}, png)
+            return [m["result"]["message_id"], True]
         except Exception as ex: print("photo send failed:", ex)
-    tg("sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+    m = tg("sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+    return [m["result"]["message_id"], False]
+
+
+def scope_id(e): return f"{e.cfg['SCOPE']}/{e.cfg['TOP_HOURS']:g}/{e.cfg['TOP_NEAR']}"
 
 
 def load_state():
@@ -353,7 +384,7 @@ def load_state():
 
 
 def save_state(e, told):
-    with open(STATE_FILE + ".tmp", "w") as fh: json.dump({"v": 1, "engine": e.dump(), "told": told}, fh)
+    with open(STATE_FILE + ".tmp", "w") as fh: json.dump({"v": 1, "scope": scope_id(e), "engine": e.dump(), "told": told}, fh)
     os.replace(STATE_FILE + ".tmp", STATE_FILE)
 
 
@@ -362,9 +393,11 @@ def deliver(e, told, fresh, kind, s):
     if kind == "SETUP":
         cur = e.alert[s["side"]]
         if not fresh or not cur or cur["t"] != s["t"]: return False            # already broken or replaced
-        s["moved_told"] = told.get(s["side"]) == s["run"]
-        send(setup_text(s, e.cfg["RR"]), chart_png(s, e.bars[str(s["tf"])], e.cfg["RR"]))
-        told[s["side"]] = s["run"]
+        before = told.get(s["side"])
+        before = before if isinstance(before, dict) and before["run"] == s["run"] else None
+        s["moved_told"] = bool(before)
+        msg = send(setup_text(s, e.cfg["RR"]), chart_png(s, e.bars[str(s["tf"])], e.cfg["RR"]), before and before["msg"])
+        told[s["side"]] = {"run": s["run"], "msg": msg}
     elif kind == "ENTRY":
         if not fresh: return False
         send(entry_text(s)); s["told"] = True
@@ -378,13 +411,22 @@ def live():
     end = time.time() + 60 * float(E("RUN_MINUTES", 0))
     e, told, st = Engine(), {}, load_state()
     now = time.time() * 1000
-    if st and st.get("v") == 1 and st["engine"]["last"] and now - st["engine"]["last"][0] < 2 * 86400000:
+    st = st if st and st.get("v") == 1 and st["engine"]["last"] and now - st["engine"]["last"][0] < 2 * 86400000 else None
+    if st and st.get("scope") == scope_id(e):
         e.load(st["engine"]); told = st.get("told") or {}
         print("state restored, last minute", when(e.last[0]), "| open trade:", name(e.trade) if e.trade else "none")
-    else:                                            # cold start: learn the last 5 days silently
-        for r in history(int(now - 5 * 86400000) // (15 * MIN) * 15 * MIN): e.feed(r)
-        e.events, e.trade, e.day_n = [], None, 0     # nobody was told about those trades
-        print("fresh start, learnt from the last 5 days")
+    else:                                            # first run, or the rule for what is sent has changed
+        stop = st["engine"]["last"][0] if st else None
+        days = max(5, e.cfg["TOP_HOURS"] / 24 + 2)
+        for r in history(int(now - days * 86400000) // (15 * MIN) * 15 * MIN):
+            if stop and r[0] >= stop: break
+            e.feed(r)
+        e.events, e.trades, e.trade, e.day_n = [], [], None, 0        # nobody was told about those trades
+        for al in e.alert.values():
+            if al: al["announced"] = False
+        if st and st["engine"]["trade"]:             # a trade that was already sent is followed to its result
+            e.trade = st["engine"]["trade"]; e.trades = [e.trade]
+        print(f"fresh start, learnt from the last {days:g} days | open trade:", name(e.trade) if e.trade else "none")
     print(f"settings {json.dumps(e.cfg)}")
     n, last_log = 0, 0
     while True:
@@ -444,22 +486,29 @@ def backtest():
     cut = rows[-1][0] - days * 86400000
     print(f"{len(rows)} one-minute candles {when(rows[0][0])} to {when(rows[-1][0])}, gaps {gaps}, results count the last {days} days")
     print("settings", json.dumps(CFG))
-    nolim = dict(MAX_TRADES=0)
-    runs = [("DEFAULT", {}), ("shift, no daily limit", nolim), ("all trades, no daily limit", dict(nolim, SCOPE="all"))]
-    runs += [(f"DEFAULT, day starts {h}:00", dict(DAY_START=h)) for h in (0, 14, 18)]
-    runs += [(f"DEFAULT, stop at least {m}%", dict(MIN_SL_PCT=m)) for m in (0.1, 0.2, 0.3, 0.5)]
-    runs += [(f"all, no limit, stop at least {m}%", dict(nolim, SCOPE="all", MIN_SL_PCT=m)) for m in (0.2, 0.5, 0.8)]
-    runs += [(f"DEFAULT, 1:{x}", dict(RR=x)) for x in (4, 5)]
+    v1 = dict(SCOPE="shift")
+    runs = [("DEFAULT", {}), ("BEFORE (range shift, buys and sells)", v1)]
+    runs += [(f"top of {h} hours", dict(TOP_HOURS=h)) for h in (4, 8, 12, 48, 72)]
+    runs += [(f"DEFAULT, top at most {n} candles before", dict(TOP_NEAR=n)) for n in (0, 1, 6)]
+    runs += [("DEFAULT, no daily limit", dict(MAX_TRADES=0)), ("DEFAULT, max 2 a day", dict(MAX_TRADES=2))]
+    runs += [(f"DEFAULT, stop at least {m}%", dict(MIN_SL_PCT=m)) for m in (0.1, 0.2, 0.3)]
+    runs += [(f"DEFAULT, 1:{x}", dict(RR=x)) for x in (2, 4, 5)]
     for label, cfg in runs:
         e = run_rows(rows, cfg)
         T = [t for t in e.trades if t["fill_t"] >= cut]
         print(f"\n== {label}")
         print("  both  ", stats(T, days))
-        print("  sells ", stats([t for t in T if t["side"] == "SHORT"], days))
-        print("  buys  ", stats([t for t in T if t["side"] == "LONG"], days))
+        S = [x[2] for x in e.events if x[1] == "SETUP" and x[0] >= cut]
+        tops = len({x["run"] for x in S}); closed = sum(t["r"] is not None for t in T)
+        busy = {}
+        for t in T: busy[int((t["fill_t"] + 19800000) // 86400000)] = busy.get(int((t["fill_t"] + 19800000) // 86400000), 0) + 1
+        print(f"  setups {tops} ({tops / days:.1f}/day), with every moved candle {len(S)} ({len(S) / days:.1f}/day) | notifications a day: "
+              f"{(tops + len(T) + closed) / days:.1f} (one per setup) or {(len(S) + len(T) + closed) / days:.1f} (one per candle) | "
+              f"days without a trade {days - len(busy)}")
+        if label.startswith("BEFORE"):
+            print("  sells ", stats([t for t in T if t["side"] == "SHORT"], days))
+            print("  buys  ", stats([t for t in T if t["side"] == "LONG"], days))
         if label == "DEFAULT":
-            S = [x for x in e.events if x[1] == "SETUP" and x[0] >= cut]
-            print(f"  setup messages {len(S)} ({len(S) / days:.1f}/day)")
             for m in sorted({time.strftime("%Y-%m", time.gmtime(t["fill_t"] / 1000 + 19800)) for t in T}):
                 print("   ", m, stats([t for t in T if time.strftime("%Y-%m", time.gmtime(t["fill_t"] / 1000 + 19800)) == m], 30))
             print("  last 20 trades:")
