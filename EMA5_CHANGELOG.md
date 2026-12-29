@@ -17,6 +17,13 @@ Asked for: a message only when there is a sell at the top; the alerts came far t
 - One setup message per top. When the alert candle moves up, that same message is updated without a new
   notification. Then one message at entry and one at TP or SL.
 - A trade already sent by v1 is still followed to its result.
+Replay, 365 days to 30 Dec 2026 (before = v1, after = v2):
+- Notifications a day: 13.4 before, 4.3 after. Trades a day: 4.0 before, 1.5 after; no trade on 172 of the 365 days.
+- Trades 564, wins 133, losses 431 (23.6% wins; 1:3 needs 25% to break even). Total -32R before fees
+  (v1: +150R), about -420R after fees. Worst losing run 45. In a steady rise the "top" keeps moving up,
+  so up to 4 losing sells can come in one day (23 and 24 Dec).
+- TOP_HOURS=48: 2.8 notifications a day, -31R before fees. TOP_HOURS=72: 2.0 a day, +1R before, -135R after.
+- A smallest stop makes the top rule worse (MIN_SL_PCT=0.3: -79R before fees).
 Name to undo it: "roll back the 5 EMA top rule" = SCOPE: "shift" in ema5.yml.
 
 ## 30 Dec 2026: first version ("5 EMA v1")
