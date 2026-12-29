@@ -51,7 +51,9 @@ jobs:
           RUN_MINUTES: "340"
           PYTHONUNBUFFERED: "1"
           # settings that can be changed here without touching the code:
-          SCOPE: "shift"          # shift = only range-shift trades, all = every 5 EMA trade
+          SCOPE: "top"            # top = only sells at a top, shift = range-shift trades, all = every 5 EMA trade
+          TOP_HOURS: "24"         # a top = the highest price of this many hours
+          TOP_NEAR: "3"           # it may be this many candles older than the first alert candle
           MAX_TRADES: "4"         # trades per day, 0 = no limit
           DAY_START: "9"          # hour (IST) at which that count starts again
           MIN_SL_PCT: "0"         # skip alert candles smaller than this % of price, 0 = take all
