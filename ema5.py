@@ -295,10 +295,13 @@ def chart_png(s, bars, rr, n=60):
         ax.annotate("Alert candle", (ka, a[2] if sh else a[3]), xytext=(0, 14 if sh else -22), textcoords="offset points",
                     ha="center", color="#ffffff", fontsize=9.5, fontweight="bold", zorder=8)
         ys = [r[2] for r in R] + [r[3] for r in R] + [s["entry"], s["sl"], s["tp"]]
-        for lab, p, col in (("Entry", s["entry"], "#1e90ff"), ("SL", s["sl"], dn), (f"TP 1:{rr:g}", s["tp"], up)):
-            ax.hlines(p, ka, xr - 4.5, color=col, lw=1.4, zorder=6)
-            ax.text(xr - 4.2, p, f"{lab}  {fmt(p)}", color=col, fontsize=9.5, va="center", fontweight="bold", zorder=8)
         lo, hi = min(ys), max(ys); pad = (hi - lo) * .08
+        gap, at = (hi - lo) * .042, None                 # keep the labels apart when the stop is tiny
+        for lab, p, col in sorted((("Entry", s["entry"], "#1e90ff"), ("SL", s["sl"], dn), (f"TP 1:{rr:g}", s["tp"], up)),
+                                  key=lambda x: x[1]):
+            at = p if at is None else max(p, at + gap)
+            ax.hlines(p, ka, xr - 4.5, color=col, lw=1.4, zorder=6)
+            ax.text(xr - 4.2, at, f"{lab}  {fmt(p)}", color=col, fontsize=9.5, va="center", fontweight="bold", zorder=8)
         ax.set_ylim(lo - pad, hi + pad); ax.set_xlim(-1, xr + 5)
         ax.yaxis.tick_right(); ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))
         ticks = list(range(0, len(R), max(1, len(R) // 8)))
@@ -380,7 +383,7 @@ def live():
         print("state restored, last minute", when(e.last[0]), "| open trade:", name(e.trade) if e.trade else "none")
     else:                                            # cold start: learn the last 5 days silently
         for r in history(int(now - 5 * 86400000) // (15 * MIN) * 15 * MIN): e.feed(r)
-        e.events, e.trade = [], None                 # nobody was told about that trade
+        e.events, e.trade, e.day_n = [], None, 0     # nobody was told about those trades
         print("fresh start, learnt from the last 5 days")
     print(f"settings {json.dumps(e.cfg)}")
     n, last_log = 0, 0
