@@ -1,0 +1,69 @@
+name: 5 EMA alerts (BTC)
+# 5 EMA study. Separate from "BTC 38% alerts" and "LSFVG alerts".
+# The live job looks at BTCUSDT perpetual every 20 seconds for ~5h40m, then starts the
+# next run itself. The schedule only restarts it if that chain ever breaks.
+on:
+  schedule:
+    - cron: "7 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "backtest = replay past candles, log only; live = start watching"
+        type: choice
+        options: [backtest, live]
+        default: backtest
+concurrency:
+  group: ${{ inputs.mode == 'backtest' && 'ema5-test' || 'ema5-scanner' }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Replay past candles
+        if: inputs.mode == 'backtest'
+        run: python ema5.py backtest
+        env:
+          BT_DAYS: "90"
+          PYTHONUNBUFFERED: "1"
+      - uses: actions/cache/restore@v4
+        if: inputs.mode != 'backtest'
+        with:
+          path: ema5_state.json
+          key: ema5-state-${{ github.run_id }}
+          restore-keys: ema5-state-
+      - name: Install chart library
+        if: inputs.mode != 'backtest'
+        run: pip install --quiet --disable-pip-version-check matplotlib
+      - name: Watch the market
+        if: inputs.mode != 'backtest'
+        run: python ema5.py
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_MINUTES: "340"
+          PYTHONUNBUFFERED: "1"
+          # settings that can be changed here without touching the code:
+          SCOPE: "shift"          # shift = only range-shift trades, all = every 5 EMA trade
+          MAX_TRADES: "4"         # trades per IST day, 0 = no limit
+          RR: "3"                 # target 1:3
+          HOLD: "0"               # candles an alert candle stays valid, 0 = until broken or replaced
+          SHIFT_SWING: "5"        # size of the swing whose break counts as a range shift
+      - uses: actions/cache/save@v4
+        if: always() && inputs.mode != 'backtest' && hashFiles('ema5_state.json') != ''
+        with:
+          path: ema5_state.json
+          key: ema5-state-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Start the next watch run
+        if: always() && !cancelled() && inputs.mode != 'backtest'
+        run: gh workflow run ema5.yml --ref ${{ github.ref_name }} -f mode=live
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
