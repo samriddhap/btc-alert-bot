@@ -26,13 +26,13 @@ Name,Timeframe,Side,Hammer time (IST),Entry,Stop loss,Target 1:4,Target 1:5,Swin
 "10 Dec, 6:00 PM, 30m Short",30m,Short,10 Dec 2026 06:00 PM,48144,48428,47009,46725,49546,47481,31%,31%,"void, no trade",0,live,31 Dec 2026 02:59 AM
 "10 Dec, 11:30 PM, 30m Short",30m,Short,10 Dec 2026 11:30 PM,47400,47708,46169,45862,48479,47228,44%,20%,"cancelled, no trade",0,replay 11 Oct-21 Dec,31 Dec 2026 02:30 PM
 "11 Dec, 10:30 PM, 30m Short",30m,Short,11 Dec 2026 10:30 PM,46661,47047,45119,44733,48683,45621,26%,34%,"cancelled, no trade",0,live,31 Dec 2026 03:59 PM
-"13 Dec, 6:30 PM, 1H Short",1H,Short,13 Dec 2026 06:30 PM,47671,48076,46055,45650,48628,47661,26%,26%,stop loss hit,-1,replay 11 Oct-21 Dec,01 Jan 2027 08:20 AM
-"16 Dec, 6:30 AM, 30m Short",30m,Short,16 Dec 2026 06:30 AM,44315,44782,42447,41980,45779,44105,9%,-9%,"void, no trade",0,replay 11 Oct-21 Dec,01 Jan 2027 08:20 AM
-"16 Dec, 7:30 AM, 30m Short",30m,Short,16 Dec 2026 07:30 AM,44534,44792,43500,43241,45674,44281,25%,20%,"void, no trade",0,replay 11 Oct-21 Dec,01 Jan 2027 08:20 AM
-"16 Dec, 3:30 PM, 30m Short",30m,Short,16 Dec 2026 03:30 PM,43729,44093,42270,41906,45227,43368,25%,25%,"cancelled, no trade",0,replay 11 Oct-21 Dec,01 Jan 2027 08:20 AM
-"21 Dec, 9:30 AM, 1H Long",1H,Long,21 Dec 2026 09:30 AM,45706,45358,47096,47443,42681,47279,40%,12%,stop loss hit,-1,live,01 Jan 2027 08:20 AM
-"21 Dec, 11:30 AM, 1H Short",1H,Short,21 Dec 2026 11:30 AM,45652,46038,44106,43719,46983,45358,29%,29%,closed at +1R (stop moved at 1:3),1.0,replay 11 Oct-21 Dec,01 Jan 2027 08:20 AM
-"28 Dec, 10:30 AM, 1H Long",1H,Long,28 Dec 2026 10:30 AM,48428,48201,49333,49560,44922,50670,39%,9%,"void, no trade",0,live,01 Jan 2027 08:20 AM
-"28 Dec, 11:30 AM, 1H Long",1H,Long,28 Dec 2026 11:30 AM,48450,48012,50201,50639,45044,50393,39%,8%,"void, no trade",0,live,01 Jan 2027 08:20 AM
-"29 Dec, 7:30 AM, 30m Long",30m,Long,29 Dec 2026 07:30 AM,49009,48670,50367,50707,47616,49300,27%,27%,stop loss hit,-1,live,01 Jan 2027 08:20 AM
-"30 Dec, 10:30 PM, 30m Long",30m,Long,30 Dec 2026 10:30 PM,48736,48553,49469,49653,47666,49226,33%,35%,"void, no trade",0,live,01 Jan 2027 08:20 AM
+"13 Dec, 6:30 PM, 1H Short",1H,Short,13 Dec 2026 06:30 PM,47671,48076,46055,45650,48628,47661,26%,26%,stop loss hit,-1,replay 11 Oct-21 Dec,01 Jan 2027 02:00 PM
+"16 Dec, 6:30 AM, 30m Short",30m,Short,16 Dec 2026 06:30 AM,44315,44782,42447,41980,45779,44105,9%,-9%,"void, no trade",0,replay 11 Oct-21 Dec,01 Jan 2027 02:00 PM
+"16 Dec, 7:30 AM, 30m Short",30m,Short,16 Dec 2026 07:30 AM,44534,44792,43500,43241,45674,44281,25%,20%,"void, no trade",0,replay 11 Oct-21 Dec,01 Jan 2027 02:00 PM
+"16 Dec, 3:30 PM, 30m Short",30m,Short,16 Dec 2026 03:30 PM,43729,44093,42270,41906,45227,43368,25%,25%,"cancelled, no trade",0,replay 11 Oct-21 Dec,01 Jan 2027 02:00 PM
+"21 Dec, 9:30 AM, 1H Long",1H,Long,21 Dec 2026 09:30 AM,45706,45358,47096,47443,42681,47279,40%,12%,stop loss hit,-1,live,01 Jan 2027 02:00 PM
+"21 Dec, 11:30 AM, 1H Short",1H,Short,21 Dec 2026 11:30 AM,45652,46038,44106,43719,46983,45358,29%,29%,closed at +1R (stop moved at 1:3),1.0,replay 11 Oct-21 Dec,01 Jan 2027 02:00 PM
+"28 Dec, 10:30 AM, 1H Long",1H,Long,28 Dec 2026 10:30 AM,48428,48201,49333,49560,44922,50670,39%,9%,"void, no trade",0,live,01 Jan 2027 02:00 PM
+"28 Dec, 11:30 AM, 1H Long",1H,Long,28 Dec 2026 11:30 AM,48450,48012,50201,50639,45044,50393,39%,8%,"void, no trade",0,live,01 Jan 2027 02:00 PM
+"29 Dec, 7:30 AM, 30m Long",30m,Long,29 Dec 2026 07:30 AM,49009,48670,50367,50707,47616,49300,27%,27%,stop loss hit,-1,live,01 Jan 2027 02:00 PM
+"30 Dec, 10:30 PM, 30m Long",30m,Long,30 Dec 2026 10:30 PM,48736,48553,49469,49653,47666,49226,33%,35%,"void, no trade",0,live,01 Jan 2027 02:00 PM
